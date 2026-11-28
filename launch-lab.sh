@@ -2,7 +2,7 @@
 # ==============================================================================
 # Script de Provisionamento Automático - Laboratório Airflow Orchestration Demo
 # Autor: Prof. Barbosa
-# Repositório: https://github.com/infobarbosa/airflow-orchestration-demo
+# Repositório: https://github.com/labzinho/airflow-orchestration-demo
 # ==============================================================================
 
 set -euo pipefail
@@ -218,7 +218,7 @@ docker run -d \
   -p 8082:8082 \
   -e SPARK_PUBLIC_DNS="${PUBLIC_IP}" \
   -v /home/ubuntu/workspace:/home/barbosa/project \
-  ghcr.io/infobarbosa/airflow-lab-docker-image:__IMAGE_TAG__
+  ghcr.io/labzinho/airflow-lab-docker-image:__IMAGE_TAG__
 '
 USER_DATA_SCRIPT="${USER_DATA_SCRIPT//__IMAGE_TAG__/${IMAGE_TAG}}"
 

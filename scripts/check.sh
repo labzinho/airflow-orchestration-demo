@@ -2,7 +2,7 @@
 #
 # Verificacao do ambiente do laboratorio airflow-orchestration-demo.
 # Uso (no terminal do code-server):
-#   curl -sS https://raw.githubusercontent.com/infobarbosa/airflow-orchestration-demo/main/scripts/check.sh | bash
+#   curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/check.sh | bash
 #
 
 GREEN='\033[0;32m'

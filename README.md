@@ -98,7 +98,7 @@ O laboratório roda em uma instância **AWS EC2 com 8 GB de RAM** (`t3.large`) c
 No terminal do CloudShell, execute:
 
 ```sh
-curl -sS https://raw.githubusercontent.com/infobarbosa/airflow-orchestration-demo/main/launch-lab.sh | bash
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/launch-lab.sh | bash
 
 ```
 
@@ -183,7 +183,7 @@ Confira se tudo está no lugar:
 
 ```sh
 # 0.2
-curl -sS https://raw.githubusercontent.com/infobarbosa/airflow-orchestration-demo/main/scripts/check.sh | bash
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/check.sh | bash
 
 ```
 
@@ -1753,7 +1753,7 @@ Ao fim de cada aula, pare a instância: no Console AWS (`us-east-1`), **EC2** > 
 Rode o diagnóstico completo do ambiente:
 
 ```sh
-curl -sS https://raw.githubusercontent.com/infobarbosa/airflow-orchestration-demo/main/scripts/check.sh | bash
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/check.sh | bash
 
 ```
 
@@ -1779,7 +1779,7 @@ Para executar localmente no Docker (cerca de 4 GB de RAM livres), em `amd64` ou 
 
 ```sh
 mkdir airflow-orchestration-demo && cd airflow-orchestration-demo
-curl -sSO https://raw.githubusercontent.com/infobarbosa/airflow-orchestration-demo/main/compose.yaml
+curl -sSO https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/compose.yaml
 docker compose up -d
 
 ```
@@ -1787,7 +1787,7 @@ docker compose up -d
 Ou diretamente:
 
 ```sh
-docker run -d --name airflow-lab -p 8080:8080 -p 8081:8081 -p 9090:9090 -p 8082:8082 --stop-timeout 60 ghcr.io/infobarbosa/airflow-lab-docker-image:latest
+docker run -d --name airflow-lab -p 8080:8080 -p 8081:8081 -p 9090:9090 -p 8082:8082 --stop-timeout 60 ghcr.io/labzinho/airflow-lab-docker-image:latest
 
 ```
 
@@ -1797,4 +1797,4 @@ Acesse a IDE em `http://localhost:8080`, o Airflow em `http://localhost:8081` e 
 
 ## Parabéns!
 
-Você construiu um pipeline de dados orquestrado de ponta a ponta: agendado por intervalos de dados, testado antes de rodar, reprocessável sem duplicar dados, resiliente a falhas e encadeado a um segundo pipeline pela atualização dos dados. No laboratório [airflow-cluster-administration](https://github.com/infobarbosa/airflow-cluster-administration), o foco passa a ser o outro lado: operar o Airflow em cluster, com CeleryExecutor, vários schedulers e workers, e o que acontece quando cada componente cai.
+Você construiu um pipeline de dados orquestrado de ponta a ponta: agendado por intervalos de dados, testado antes de rodar, reprocessável sem duplicar dados, resiliente a falhas e encadeado a um segundo pipeline pela atualização dos dados. No laboratório [airflow-cluster-administration](https://github.com/labzinho/airflow-cluster-administration), o foco passa a ser o outro lado: operar o Airflow em cluster, com CeleryExecutor, vários schedulers e workers, e o que acontece quando cada componente cai.

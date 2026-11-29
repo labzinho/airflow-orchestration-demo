@@ -506,21 +506,27 @@ Output esperado:
 
 A primeira execução da lista é a do `airflow dags test`, que também fica registrada no banco. A segunda percorreu o caminho de produção: o `trigger` criou o DAG run no banco, o **scheduler** viu as tasks prontas e as entregou ao **executor**, que as rodou em subprocessos.
 
-Abra a UI do Airflow (`http://<IP-PUBLICO>:8081`). O menu **Dags**, na barra lateral esquerda, lista os DAGs com a última execução e o histórico recente de cada um (a sua lista terá só o `ola_airflow` por enquanto; a tela abaixo foi capturada no fim do laboratório):
+Abra a UI do Airflow (`http://<IP-PUBLICO>:8081`). O menu **Dags**, na barra lateral esquerda, lista os DAGs com a última execução e o histórico recente de cada um. Por enquanto, só existe o `ola_airflow`, com as duas execuções:
 
-![Lista de DAGs na UI do Airflow 3: cada cartão mostra o nome do DAG, as tags, o agendamento, a última execução e um gráfico de barras com as execuções recentes; à direita, o botão de pausa e o botão de disparo](images/airflow-01-lista-de-dags.png)
+![Lista de DAGs na UI do Airflow 3 com um único cartão, o do ola_airflow: tag lab, última execução e, à direita, duas barras verdes com as execuções recentes, o botão de pausa e o botão de disparo](images/airflow-01-lista-de-dags.png)
 
-Clique em `ola_airflow` e depois na execução mais recente. No alto do painel esquerdo, três botões alternam entre as visões **Grade** (*Grid*: cada coluna é um DAG run e cada quadrado, uma task instance; verde = `success`), **Gantt** e **Gráfico** (*Graph*: o grafo de dependências). A tecla `g` também alterna entre Grade e Gráfico:
+Clique em `ola_airflow`. O DAG abre na visão **Grade** (*Grid*: cada coluna é um DAG run e cada quadrado, uma task instance; verde = `success`). Clique na barra mais à direita, a execução mais recente. No alto do painel esquerdo, três botões alternam entre as visões **Grade**, **Gantt** e **Gráfico** (*Graph*: o grafo de dependências). Tecle `g` para ir ao **Gráfico** (a tecla alterna entre Grade e Gráfico). A UI guarda a última visão escolhida e a usa também nos outros DAGs:
 
-![Visão Gráfico do DAG ola_airflow: as tasks dizer_ola e cumprimentar ligadas por uma aresta, ambas em success; à direita, os detalhes da execução, com tipo Manual e duração](images/airflow-02-ola-airflow-graph.png)
+![Visão Gráfico da execução mais recente do DAG ola_airflow: as tasks dizer_ola e cumprimentar ligadas por uma aresta, ambas em success; à direita, os detalhes da execução, com tipo Manual e duração](images/airflow-02-ola-airflow-graph.png)
 
-Clique na task `cumprimentar` para abrir a task instance. A aba **Logs** mostra o log da tentativa. A saída do `print` aparece numa linha `INFO`; se os grupos estiverem fechados (▶ *Pre Execute*, ▶ *Post Execute*), clique neles para abrir:
+Clique na task `cumprimentar`, no grafo. O painel da direita passa a mostrar a task instance, já na aba **Logs** (o primeiro ícone da fileira de abas). A saída do `print` é a linha `INFO - Airflow cumprimenta o Spark!`. Os grupos ▶ *Log message source details* e ▶ *Pre Execute* vêm fechados e guardam mensagens do próprio Airflow:
 
-![Aba Logs da task instance cumprimentar: grupos Log message source details, Pre Execute e Post Execute abertos, e a linha 5 com a mensagem Airflow cumprimenta o Spark!](images/airflow-03-logs-da-task.png)
+![Visão Gráfico com a task cumprimentar selecionada; à direita, a aba Logs da task instance, com os grupos Log message source details e Pre Execute fechados e as linhas 4 e 5 cortadas pela largura do painel](images/airflow-03-logs-da-task.png)
 
-Na task `dizer_ola`, a aba **XCom** mostra o valor devolvido pela função, guardado com a chave `return_value`:
+O painel é estreito e corta as linhas compridas. Para ler o log inteiro, tecle `f` (tela cheia; `Esc` volta):
 
-![Aba XCom da task instance dizer_ola: uma entrada com a chave return_value e o valor Airflow](images/airflow-04-xcom.png)
+![Log da task cumprimentar em tela cheia: linha 4 com INFO - Airflow cumprimenta o Spark! e linha 5 com INFO - Done. Returned value was: None](images/airflow-03b-logs-tela-cheia.png)
+
+Em algumas execuções, a linha do `print` aparece mais abaixo, dentro de um grupo ▶ *Post Execute*. O Airflow recebe a saída da task e as próprias mensagens por canais diferentes, e a ordem entre elas pode variar. Quando não sobra nenhuma linha dentro do *Post Execute*, a UI esconde o grupo.
+
+Clique agora na task `dizer_ola`, no grafo. A aba **XCom** (o terceiro ícone, ⇄) mostra o valor devolvido pela função, guardado com a chave `return_value`:
+
+![Visão Gráfico com a task dizer_ola selecionada; à direita, a aba XCom com uma entrada: chave return_value e valor Airflow](images/airflow-04-xcom.png)
 
 ### 3.e. Estados e logs pela CLI
 
@@ -663,7 +669,7 @@ postgres_ecommerce | postgres
 fs_default         | fs
 ```
 
-As mesmas Connections aparecem na UI em **Admin > Connections**.
+As mesmas Connections aparecem na UI em **Administração > Conexões** (ícone de engrenagem na barra lateral).
 
 ### 4.c. Um Pool para o cluster Spark
 
@@ -931,9 +937,9 @@ extrair
 transformar
 ```
 
-Na UI, abra o `pedidos_mensal` e alterne para a visão **Gráfico** (tecla `g`): as três tasks aparecem encadeadas, com o operador de cada uma:
+Na UI, abra o `pedidos_mensal`. Como a UI guarda a última visão escolhida, ele abre no **Gráfico**, que você usou na seção 3.d; se abrir na **Grade**, tecle `g`. As três tasks aparecem encadeadas, com o operador de cada uma. O DAG ainda está pausado e não tem nenhuma execução:
 
-![Visão Gráfico do DAG pedidos_mensal: extrair (BashOperator), transformar (SparkSubmitOperator) e carregar (@task) em sequência; à direita, a lista de execuções do DAG](images/airflow-05-pedidos-mensal-graph.png)
+![Visão Gráfico do DAG pedidos_mensal: extrair (BashOperator), transformar (SparkSubmitOperator) e carregar (@task) em sequência; à direita, os detalhes do DAG, com o botão de pausa desligado e o aviso Nenhuma execução do Dag](images/airflow-05-pedidos-mensal-graph.png)
 
 ### 6.c. Vendo o template resolvido: `airflow tasks render`
 
@@ -1079,17 +1085,17 @@ Output esperado:
   manual__2026-11-27T12:24:53.469603+00:00  success
 ```
 
-Enquanto ele roda, observe na UI a visão **Grade** do `pedidos_mensal`: duas execuções em andamento, mas só um `transformar` por vez. O outro fica em `scheduled`, esperando o slot do Pool `spark`. Ao final, cada coluna é um mês e cada linha, uma task (o ícone ↺ no pé da coluna indica uma execução de backfill):
+Enquanto ele roda, observe na UI a visão **Grade** do `pedidos_mensal` (ele abre no Gráfico da seção 6.b: tecle `g`). Há duas execuções em andamento, mas só um `transformar` roda por vez. O outro fica em `scheduled`, esperando o slot do Pool `spark`. Ao final, cada coluna é uma execução e cada linha, uma task. As seis colunas com o ícone ↺ são as do backfill, e a última, com ▶, é a execução manual da seção 6.d. Se o painel da esquerda cortar colunas, arraste a divisória entre os dois painéis para a direita:
 
-![Visão Grade do DAG pedidos_mensal após o backfill: colunas de execuções com as três tasks em verde e, à direita, a Visão Geral com o gráfico de duração das execuções](images/airflow-06-pedidos-mensal-grid.png)
+![Visão Grade do DAG pedidos_mensal após o backfill: sete colunas de execuções, seis de backfill e uma manual, com as três tasks em verde; à direita, a Visão Geral com o gráfico de duração das últimas 7 execuções](images/airflow-06-pedidos-mensal-grid.png)
 
 A ocupação dos Pools fica em **Administração > Pools** (ícone de engrenagem na barra lateral):
 
 ![Página de Pools: default_pool com 128 slots e spark com 1 slot e a descrição Jobs submetidos ao cluster Spark do laboratorio](images/airflow-08-pools.png)
 
-Na UI do Spark Master (`http://<IP-PUBLICO>:9090`), cada mês processado aparece como uma aplicação concluída:
+Na UI do Spark Master (`http://<IP-PUBLICO>:9090`), cada mês processado aparece como uma aplicação concluída. Dezembro de 2025 aparece duas vezes: o teste manual da seção 5.b e o `airflow dags test` da seção 6.d:
 
-![UI do Spark Master: 1 worker ALIVE com 2 cores e a lista Completed Applications com as aplicações vendas_mensais de cada mês processado, todas FINISHED](images/spark-01-master.png)
+![UI do Spark Master: 1 worker ALIVE com 2 cores e a lista Completed Applications com 8 aplicações FINISHED: vendas_mensais_2024-01 a 2024-06 e duas vezes vendas_mensais_2025-12](images/spark-01-master.png)
 
  No PostgreSQL, os seis meses do backfill e dezembro de 2025, da seção 6.d:
 
@@ -1182,7 +1188,7 @@ Output esperado:
 (1 row)
 ```
 
-Na UI, a task `carregar` de março (execução `backfill__2024-04-01...`) mostra na aba **XCom** o dicionário devolvido pela função, e o campo **Número de tentativas** mostra que ela rodou duas vezes:
+Na UI, na Grade do `pedidos_mensal`, clique no quadrado da linha `carregar` na terceira coluna (execução `backfill__2024-04-01...`, que processa março). A aba **XCom** dessa task instance mostra o dicionário devolvido pela função, e o campo **Número de tentativas** mostra que ela rodou duas vezes:
 
 ![Aba XCom da task carregar do DAG pedidos_mensal: return_value com ufs 20, ano_mes 2024-03 e faturamento 2702640; no cabeçalho, número de tentativas 2](images/airflow-07-carregar-xcom.png)
 
@@ -1292,7 +1298,7 @@ consultar_api: success
 limpar: success
 ```
 
-Na visão **Gráfico** da execução, as tasks `validar_arquivo` e `vigia` aparecem em vermelho:
+Na UI, abra o `instavel` e clique na execução (a barra vermelha). A UI está na Grade desde a seção 7.c: tecle `g` para a visão **Gráfico**, onde as tasks `validar_arquivo` e `vigia` aparecem em vermelho:
 
 ![Visão Gráfico da execução do DAG instavel: validar_arquivo e vigia em failed, consultar_api e limpar em success, e a execução marcada como Falha no painel da direita](images/airflow-09-instavel-graph.png)
 
@@ -1631,7 +1637,7 @@ SP em 2024-07: 212 pedidos, 212 clientes, R$ 275240.00
 - `relatorio_uf` virou **três** task instances (`[0]`, `[1]`, `[2]`), uma para cada UF da lista. Na visão **Gráfico**, elas aparecem como um único nó `relatorio_uf [3]`; na lista de task instances, com o **Índice do Mapa** de cada uma.
 - Em julho de 2024 o faturamento ficou abaixo da meta de R$ 3 milhões: o branch escolheu `alertar` e `comemorar` ficou `skipped`.
 
-Na UI, a execução de julho na visão **Gráfico** do `relatorio_vendas`:
+Na UI, abra o `relatorio_vendas` e clique na execução de julho, a única até agora. A UI continua na visão **Gráfico** desde a seção 8.b:
 
 ![Visão Gráfico da execução do relatorio_vendas disparada pelo Asset: mes_carregado, maiores_ufs, relatorio_uf [3], avaliar_meta e alertar em success, e comemorar em skipped (rosa)](images/airflow-10-relatorio-vendas-graph.png)
 
@@ -1673,7 +1679,7 @@ name                | uri                 | group | extra
 ecommerce.vendas_uf | ecommerce.vendas_uf | asset | {}
 ```
 
-Na UI, o menu **Assets** mostra o grafo produtor → Asset → consumidor e a lista de eventos de atualização, cada um com o `extra` gravado pelo `carregar` e o DAG run que ele disparou:
+Na UI, abra o menu **Assets** e clique em `ecommerce.vendas_uf`. A página mostra o grafo produtor → Asset → consumidor e a lista de eventos de atualização, cada um com o `extra` gravado pelo `carregar` e o DAG run que ele disparou:
 
 ![Página do Asset ecommerce.vendas_uf: grafo pedidos_mensal → ecommerce.vendas_uf → relatorio_vendas e, à direita, os Eventos de Asset com ano_mes 2024-11 e 2024-07 e o link para a execução do relatorio_vendas que cada um disparou](images/airflow-11-asset.png)
 

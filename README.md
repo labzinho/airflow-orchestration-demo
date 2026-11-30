@@ -2624,7 +2624,7 @@ Por fim, o CDC:
 airflow dags unpause cdc_pedidos >/dev/null
 sleep 15
 aguardar-dag cdc_pedidos >/dev/null
-RUN_ID=$(airflow dags list-runs cdc_pedidos -o json | jq -r '.[0].run_id')
+RUN_ID=$(airflow dags list-runs cdc_pedidos -o json | jq -r 'sort_by(.run_after) | .[0].run_id')
 grep -h 'pedidos_cdc\]' $AIRFLOW_HOME/logs/dag_id=cdc_pedidos/run_id=$RUN_ID/task_id=ler_topico/attempt=1.log | jq -r '.event'
 sleep 45
 aguardar-dag pedidos_estado >/dev/null
@@ -2646,7 +2646,7 @@ Output esperado:
 
 O número de pedidos no fechamento depende da hora em que você registrou o conector (passo 13.d.1). No registro, o Debezium tira um **snapshot**: um evento `r` com o estado **atual** de cada pedido, sem o histórico. Um pedido criado ontem e aprovado hoje, antes do registro, chega só com o estado de hoje. O `pedidos_estado` não tem como saber em que status ele estava à meia-noite, e o pedido fica fora do fechamento de ontem. Quanto mais tarde o registro, mais pedidos ficam de fora: o output acima é de um registro por volta das 22:00, e um registro às 10:00 deixa uns 20 pedidos a mais no fechamento. O relatório não muda: um pedido recusado ontem teve a última alteração ontem, e o snapshot traz o status certo. Daqui em diante, com o conector ligado, cada alteração vira um evento, e os fechamentos dos próximos dias ficam completos.
 
-O primeiro micro-lote leu o tópico inteiro (o snapshot e os eventos ao vivo). A marca d'água passou da meia-noite de ontem, o sensor liberou a consolidação, e a publicação da partição de pedidos completou o trio: o `relatorio_recusados` **disparou sozinho**, com o `run_id` `asset_triggered__...`. O resultado:
+O primeiro micro-lote leu o tópico inteiro (o snapshot e os eventos ao vivo). O bloco mostra o log dessa primeira execução: se você despausou o DAG perto de um múltiplo de 10 minutos, uma segunda já rodou em seguida e leu só os poucos eventos novos. A marca d'água passou da meia-noite de ontem, o sensor liberou a consolidação, e a publicação da partição de pedidos completou o trio: o `relatorio_recusados` **disparou sozinho**, com o `run_id` `asset_triggered__...`. O resultado:
 
 ```sh
 # 14.b.5

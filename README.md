@@ -2911,7 +2911,7 @@ Output esperado:
 [pedidos_cdc] 0 eventos novos; bronze com 15523 eventos; marca d'agua (hora do evento) 2026-11-30T01:03:23.667000 UTC
 ```
 
-O primeiro micro-lote ainda trouxe os eventos publicados antes da pausa. O segundo, um minuto depois, não trouxe nenhum, embora o gerador continue criando pedidos. A marca d'água parou, e o sensor do `pedidos_estado` de hoje à noite ficaria em `up_for_reschedule` até o CDC voltar. Retome o conector:
+Se o primeiro micro-lote trouxer alguns eventos, são os publicados antes da pausa que ainda não tinham sido lidos; se o agendamento de 10 minutos já os leu, ele vem com `0`. O segundo, um minuto depois, não traz nenhum, embora o gerador continue criando pedidos. A marca d'água parou, e o sensor do `pedidos_estado` de hoje à noite ficaria em `up_for_reschedule` até o CDC voltar. Retome o conector:
 
 ```sh
 # 15.e.2
@@ -2930,7 +2930,7 @@ Output esperado:
 [pedidos_cdc] 11 eventos novos; bronze com 15534 eventos; marca d'agua (hora do evento) 2026-11-30T01:06:52.931000 UTC
 ```
 
-Os pedidos do período parado chegaram todos. O Debezium guarda no Kafka a posição em que parou no binlog e continua dali. É o mesmo princípio do Triggerer da seção 9.b: o estado da espera fica num lugar durável, e não na memória de um processo.
+Os pedidos do período parado chegaram todos (a quantidade depende de quanto tempo o conector ficou pausado). O Debezium guarda no Kafka a posição em que parou no binlog e continua dali. É o mesmo princípio do Triggerer da seção 9.b: o estado da espera fica num lugar durável, e não na memória de um processo.
 
 Ao terminar, pause o micro-lote, que roda a cada 10 minutos:
 

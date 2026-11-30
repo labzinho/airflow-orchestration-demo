@@ -1733,7 +1733,7 @@ ola_airflow.py      | 0:00:00.001546 | 1       | 2        | ola_airflow
 
 # Parte 6 — Avançado: três fontes, três formas de captura
 
-> **Parte opcional.** Leva cerca de 90 minutos e usa uma **segunda instância EC2**, com os sistemas de origem da empresa. As Partes 1 a 5 não dependem dela.
+> **Parte opcional.** Leva cerca de 90 minutos e usa uma **segunda instância EC2**, com os sistemas de origem da empresa. As Partes 1 a 5 não dependem dela. Ela usa duas Connections e o Pool da seção 4; se você está numa instância nova, o passo 13.a.1 os recria.
 
 Até aqui, os dados chegavam prontos: um arquivo por mês, numa pasta. Na prática, cada sistema da empresa entrega os seus dados de um jeito e num horário. Nesta parte, um relatório depende de três fontes, cada uma capturada de uma forma diferente:
 
@@ -1865,10 +1865,15 @@ A variável `DIA` guarda o D-1 (ontem, no horário de São Paulo); as seções s
 
 ### 13.a. Connections e a tabela do relatório
 
-As fontes entram no Airflow como **Connections**, como na seção 4.b. Os jobs Spark recebem host, porta, usuário e senha por elas:
+As fontes entram no Airflow como **Connections**, como na seção 4.b. Os jobs Spark recebem host, porta, usuário e senha por elas.
+
+Os DAGs desta parte também usam o que foi criado na seção 4: a Connection `spark_default` (o cluster Spark), a `postgres_ecommerce` (onde o relatório é publicado) e o Pool `spark`. As três primeiras linhas os recriam caso você esteja numa instância nova; se eles já existem, nada muda. Sem o Pool, as tasks ficariam em `scheduled` para sempre, sem erro nenhum:
 
 ```sh
 # 13.a.1
+airflow connections add spark_default --conn-type spark --conn-host spark://localhost --conn-port 7077 >/dev/null 2>&1
+airflow connections add postgres_ecommerce --conn-uri postgresql://barbosa@localhost:5432/ecommerce >/dev/null 2>&1
+airflow pools set spark 1 "Jobs submetidos ao cluster Spark do laboratorio" >/dev/null
 airflow connections add mysql_fontes --conn-uri mysql://airflow:airflow@fontes:3306 2>&1 | grep Successfully
 airflow connections add kafka_fontes --conn-type generic --conn-host fontes --conn-port 9092 2>&1 | grep Successfully
 psql -d ecommerce -c "
@@ -2639,6 +2644,8 @@ Output esperado:
   asset_triggered__2026-11-30T00:55:49.172145+00:00_9ddxH5dS  success
 ```
 
+O número de pedidos no fechamento depende da hora em que você registrou o conector (passo 13.d.1). No registro, o Debezium tira um **snapshot**: um evento `r` com o estado **atual** de cada pedido, sem o histórico. Um pedido criado ontem e aprovado hoje, antes do registro, chega só com o estado de hoje. O `pedidos_estado` não tem como saber em que status ele estava à meia-noite, e o pedido fica fora do fechamento de ontem. Quanto mais tarde o registro, mais pedidos ficam de fora: o output acima é de um registro por volta das 22:00, e um registro às 10:00 deixa uns 20 pedidos a mais no fechamento. O relatório não muda: um pedido recusado ontem teve a última alteração ontem, e o snapshot traz o status certo. Daqui em diante, com o conector ligado, cada alteração vira um evento, e os fechamentos dos próximos dias ficam completos.
+
 O primeiro micro-lote leu o tópico inteiro (o snapshot e os eventos ao vivo). A marca d'água passou da meia-noite de ontem, o sensor liberou a consolidação, e a publicação da partição de pedidos completou o trio: o `relatorio_recusados` **disparou sozinho**, com o `run_id` `asset_triggered__...`. O resultado:
 
 ```sh
@@ -2906,7 +2913,7 @@ Output esperado:
 [pedidos_cdc] 0 eventos novos; bronze com 15523 eventos; marca d'agua (hora do evento) 2026-11-30T01:03:23.667000 UTC
 ```
 
-O primeiro micro-lote ainda trouxe os eventos publicados antes da pausa. O segundo, um minuto depois, não trouxe nenhum, embora o gerador continue criando pedidos. A marca d'água parou, e o sensor do `pedidos_estado` de hoje à noite ficaria em `up_for_reschedule` até o CDC voltar. Retome o conector:
+Se o primeiro micro-lote trouxer alguns eventos, são os publicados antes da pausa que ainda não tinham sido lidos; se o agendamento de 10 minutos já os leu, ele vem com `0`. O segundo, um minuto depois, não traz nenhum, embora o gerador continue criando pedidos. A marca d'água parou, e o sensor do `pedidos_estado` de hoje à noite ficaria em `up_for_reschedule` até o CDC voltar. Retome o conector:
 
 ```sh
 # 15.e.2
@@ -2925,7 +2932,7 @@ Output esperado:
 [pedidos_cdc] 11 eventos novos; bronze com 15534 eventos; marca d'agua (hora do evento) 2026-11-30T01:06:52.931000 UTC
 ```
 
-Os pedidos do período parado chegaram todos. O Debezium guarda no Kafka a posição em que parou no binlog e continua dali. É o mesmo princípio do Triggerer da seção 9.b: o estado da espera fica num lugar durável, e não na memória de um processo.
+Os pedidos do período parado chegaram todos (a quantidade depende de quanto tempo o conector ficou pausado). O Debezium guarda no Kafka a posição em que parou no binlog e continua dali. É o mesmo princípio do Triggerer da seção 9.b: o estado da espera fica num lugar durável, e não na memória de um processo.
 
 Ao terminar, pause o micro-lote, que roda a cada 10 minutos:
 
@@ -2943,7 +2950,7 @@ airflow dags pause cdc_pedidos >/dev/null
 | Custo na origem | Alto em tabelas grandes | Uma consulta com filtro (precisa de índice na coluna) | Quase nenhum: lê o log |
 | Deleções | Somem do snapshot seguinte | **Não vê** | Vê (`op=d`) |
 | Estados intermediários | Não vê | Não vê | Vê todos |
-| Histórico ("como estava no dia X") | Só se o snapshot do dia X foi guardado | Só a versão mais recente | Reconstrói qualquer dia |
+| Histórico ("como estava no dia X") | Só se o snapshot do dia X foi guardado | Só a versão mais recente | Reconstrói qualquer dia desde o registro do conector (antes dele, só o estado do snapshot) |
 | Bom para | Tabelas pequenas, cadastros | Tabelas grandes com coluna de alteração confiável | Tabelas que mudam muito e cujo histórico importa |
 
 **O dia fechado é uma decisão.** Arquivo que chega, janela de extração que termina, marca d'água que passa da meia-noite: cada fonte tem o seu critério, e a tolerância a atrasos troca completude por pontualidade.
@@ -3019,7 +3026,7 @@ curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/m
 |---|---|
 | O DAG não aparece na lista | `airflow dags list-import-errors` mostra erros de Python no arquivo; o DAG Processor leva até ~10 s para ver um arquivo novo |
 | O DAG aparece, mas nada roda | O DAG está pausado? (`airflow dags unpause <dag>`); o scheduler está `UP` em `svc-status`? |
-| Task parada em `scheduled` | Falta slot no Pool (`airflow pools list`) ou o DAG atingiu `max_active_runs` |
+| Task parada em `scheduled` | Falta slot no Pool ou o Pool não existe (`airflow pools list`), ou o DAG atingiu `max_active_runs` |
 | Task parada em `deferred` | O triggerer está `UP`? (seção 9.b) |
 | `The conn_id ... isn't defined` | Crie as Connections da seção 4.b |
 | A UI do Airflow não abre | `svc-status` e `tail -50 /var/log/lab/api-server.log` |

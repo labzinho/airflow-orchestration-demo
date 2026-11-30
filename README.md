@@ -2644,6 +2644,8 @@ Output esperado:
   asset_triggered__2026-11-30T00:55:49.172145+00:00_9ddxH5dS  success
 ```
 
+O número de pedidos no fechamento depende da hora em que você registrou o conector (passo 13.d.1). No registro, o Debezium tira um **snapshot**: um evento `r` com o estado **atual** de cada pedido, sem o histórico. Um pedido criado ontem e aprovado hoje, antes do registro, chega só com o estado de hoje. O `pedidos_estado` não tem como saber em que status ele estava à meia-noite, e o pedido fica fora do fechamento de ontem. Quanto mais tarde o registro, mais pedidos ficam de fora: o output acima é de um registro por volta das 22:00, e um registro às 10:00 deixa uns 20 pedidos a mais no fechamento. O relatório não muda: um pedido recusado ontem teve a última alteração ontem, e o snapshot traz o status certo. Daqui em diante, com o conector ligado, cada alteração vira um evento, e os fechamentos dos próximos dias ficam completos.
+
 O primeiro micro-lote leu o tópico inteiro (o snapshot e os eventos ao vivo). A marca d'água passou da meia-noite de ontem, o sensor liberou a consolidação, e a publicação da partição de pedidos completou o trio: o `relatorio_recusados` **disparou sozinho**, com o `run_id` `asset_triggered__...`. O resultado:
 
 ```sh
@@ -2948,7 +2950,7 @@ airflow dags pause cdc_pedidos >/dev/null
 | Custo na origem | Alto em tabelas grandes | Uma consulta com filtro (precisa de índice na coluna) | Quase nenhum: lê o log |
 | Deleções | Somem do snapshot seguinte | **Não vê** | Vê (`op=d`) |
 | Estados intermediários | Não vê | Não vê | Vê todos |
-| Histórico ("como estava no dia X") | Só se o snapshot do dia X foi guardado | Só a versão mais recente | Reconstrói qualquer dia |
+| Histórico ("como estava no dia X") | Só se o snapshot do dia X foi guardado | Só a versão mais recente | Reconstrói qualquer dia desde o registro do conector (antes dele, só o estado do snapshot) |
 | Bom para | Tabelas pequenas, cadastros | Tabelas grandes com coluna de alteração confiável | Tabelas que mudam muito e cujo histórico importa |
 
 **O dia fechado é uma decisão.** Arquivo que chega, janela de extração que termina, marca d'água que passa da meia-noite: cada fonte tem o seu critério, e a tolerância a atrasos troca completude por pontualidade.

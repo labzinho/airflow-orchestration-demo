@@ -7,6 +7,11 @@
 # Depois, abra http://localhost:8080 (IDE), http://localhost:8081 (Airflow)
 # e http://localhost:9090 (Spark Master) no navegador.
 #
+# Parte 6 (opcional): as fontes (MySQL, Kafka, Kafka Connect/Debezium e o gerador de
+# dados) num segundo container, na mesma rede, com o nome 'fontes':
+#
+#   docker compose --profile parte6 up -d
+#
 name: airflow-orchestration-demo
 services:
   airflow-lab:
@@ -18,4 +23,12 @@ services:
       - "9090:9090"   # Spark Master UI
       - "8082:8082"   # Spark Worker UI
     # Tempo para parar os serviços (Airflow, Spark e PostgreSQL) de forma limpa
+    stop_grace_period: 60s
+
+  fontes:
+    profiles: ["parte6"]
+    container_name: fontes
+    hostname: fontes
+    image: ghcr.io/labzinho/airflow-lab-fontes-docker-image:latest
+    # Sem portas publicadas: o Airflow chega às fontes pela rede do compose (nome 'fontes')
     stop_grace_period: 60s

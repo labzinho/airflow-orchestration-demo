@@ -24,6 +24,7 @@ Os comandos são copy-paste no terminal do laboratório, na ordem em que aparece
 - Esperar a chegada de um arquivo com um **sensor deferrable** e explicar o papel do **Triggerer**.
 - Encadear pipelines por dados com **Assets** e usar **Dynamic Task Mapping** e **branching**.
 - *(Parte 6, avançada)* Ingerir fontes com carga **full**, **delta** e **CDC** (Debezium + Kafka), agendar por **partições** (`CronPartitionTimetable`, `PartitionedAssetTimetable`) e reprocessar um dia com `airflow dags clear --partition-key`.
+- Escrever pipelines **sem roteiro**: cada parte termina com um desafio, conferido por um verificador automático.
 
 ---
 
@@ -48,25 +49,35 @@ Fora da aula, o mesmo ambiente roda em qualquer máquina com **Docker** — veja
 2. [A arquitetura do Airflow 3 no laboratório](#2-a-arquitetura-do-airflow-3-no-laboratório)
 3. [O primeiro DAG](#3-o-primeiro-dag)
 
+[Desafio 1: quantos pedidos a mais?](#desafio-1-quantos-pedidos-a-mais)
+
 **Parte 2 — O pipeline de pedidos**
 
 4. [Preparando o terreno: dados, Connections, Pool e tabela](#4-preparando-o-terreno-dados-connections-pool-e-tabela)
 5. [O job PySpark](#5-o-job-pyspark)
 6. [O DAG `pedidos_mensal`](#6-o-dag-pedidos_mensal)
 
+[Desafio 2: o ranking de produtos](#desafio-2-o-ranking-de-produtos)
+
 **Parte 3 — O tempo no Airflow**
 
 7. [Logical date, data interval, catchup e backfill](#7-logical-date-data-interval-catchup-e-backfill)
+
+[Desafio 3: o DAG herdado](#desafio-3-o-dag-herdado)
 
 **Parte 4 — Resiliência**
 
 8. [Retries, callbacks e trigger rules](#8-retries-callbacks-e-trigger-rules)
 9. [Sensores deferrable e o Triggerer](#9-sensores-deferrable-e-o-triggerer)
 
+[Desafio 4: o arquivo do parceiro](#desafio-4-o-arquivo-do-parceiro)
+
 **Parte 5 — Pipelines encadeados por dados**
 
 10. [Assets, Dynamic Task Mapping e branching](#10-assets-dynamic-task-mapping-e-branching)
 11. [Boas práticas](#11-boas-práticas)
+
+[Desafio 5: destaques por UF](#desafio-5-destaques-por-uf)
 
 **Parte 6 — Avançado: três fontes, três formas de captura** *(opcional)*
 
@@ -75,6 +86,8 @@ Fora da aula, o mesmo ambiente roda em qualquer máquina com **Docker** — veja
 14. [O relatório D-1](#14-o-relatório-d-1)
 15. [Quando os dados não chegam na hora](#15-quando-os-dados-não-chegam-na-hora)
 16. [Full, delta ou CDC?](#16-full-delta-ou-cdc)
+
+[Desafio 6: o relatório de anteontem](#desafio-6-o-relatório-de-anteontem)
 
 **Apêndices**
 
@@ -244,7 +257,7 @@ Resultado
 
 ### Convenções
 
-Cada bloco de comando do roteiro tem na primeira linha um rótulo, como `# 3.b.1` (seção 3, subseção 3.b, primeiro bloco). Os blocos sem rótulo, logo depois, mostram a saída esperada. Trechos longos de log foram resumidos com `[...]`.
+Cada bloco de comando do roteiro tem na primeira linha um rótulo, como `# 3.b.1` (seção 3, subseção 3.b, primeiro bloco). Nos **desafios** do fim de cada parte, os rótulos começam com `D` (`# D2.1`), e não há solução para copiar: o código é seu. Os blocos sem rótulo, logo depois, mostram a saída esperada. Trechos longos de log foram resumidos com `[...]`.
 
 Alguns valores **mudam a cada execução**: datas e horas de execução, identificadores de execução (`manual__2026-...`), PIDs e durações. Os seus vão diferir dos do texto, e isso é esperado. Já os nomes de DAGs e tasks, os estados finais (`success`, `failed`) e os números calculados a partir dos dados (pedidos, faturamento), esses sim, devem bater.
 
@@ -588,6 +601,60 @@ Output esperado:
 ```
 Airflow cumprimenta o Spark!
 ```
+
+---
+
+## Desafio 1: quantos pedidos a mais?
+
+Até aqui, você copiou e colou. Cada parte termina com um **desafio**: um pedido do negócio, sem o código pronto. Você escreve a solução com o que a parte ensinou, testa do seu jeito e, no fim, roda o **verificador**: ele confere o código e executa o DAG para ver se o resultado está certo. Se algo falhar, ele diz o quê e dá uma dica.
+
+O time comercial quer saber quanto o número de pedidos cresceu de janeiro para fevereiro de 2024.
+
+**O que entregar:** o arquivo `~/project/dags/desafio_1.py`, com o DAG `desafio_1`:
+- sem agenda (só roda quando disparado) e com a tag `desafio`;
+- uma task `contar_pedidos(ano_mes)` que conta os pedidos do arquivo `/opt/lab-dados/pedidos/pedidos-<ano_mes>.csv.gz` (sem a linha de cabeçalho) e devolve `{"ano_mes": ..., "pedidos": ...}`;
+- essa **mesma** task usada duas vezes, para `2024-01` e para `2024-02`;
+- uma task `comparar` que recebe as duas contagens e imprime exatamente:
+  ```
+  [desafio_1] 2024-01 -> 2024-02: 1400 -> 1600 pedidos (+14.3%)
+  ```
+
+Teste com `airflow dags test desafio_1` (seção 3.c) até a linha aparecer. Depois, rode o verificador:
+
+```sh
+# D1.1
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/desafio.py | python3 - 1
+
+```
+
+Output esperado:
+```
+Verificando o desafio 1
+
+Código
+  ✓ /home/barbosa/project/dags/desafio_1.py existe
+  ✓ DAG desafio_1 carregado sem erros
+  ✓ sem agenda (schedule=None)
+  ✓ duas tasks contar_pedidos (a mesma função chamada duas vezes)
+  ✓ comparar recebe as duas contagens (fan-in por XCom)
+
+Execução (airflow dags test)
+  ✓ o DAG run terminou em success
+  ✓ comparar imprimiu: [desafio_1] 2024-01 -> 2024-02: 1400 -> 1600 pedidos (+14.3%)
+
+Desafio 1 concluído!
+```
+
+<details>
+<summary>Dicas (abra só se travar)</summary>
+
+- O arquivo é compactado: `gzip.open(caminho, "rt")` o abre como texto.
+- Chamar a mesma task duas vezes cria duas tasks: `contar_pedidos` e `contar_pedidos__1`.
+- Uma variação com sinal e uma casa decimal: `f"{variacao:+.1f}%"`.
+
+</details>
+
+Uma solução possível está em [`desafios/gabarito/desafio_1.py`](desafios/gabarito/desafio_1.py). Compare com a sua **depois** de passar no verificador: há mais de um jeito certo.
 
 ---
 
@@ -1009,6 +1076,82 @@ Output esperado:
 
 ---
 
+## Desafio 2: o ranking de produtos
+
+Além das vendas por UF, o time de compras quer o desempenho de **cada produto**, mês a mês, no PostgreSQL.
+
+A tabela de destino:
+
+```sh
+# D2.1
+psql -d ecommerce -c "
+CREATE TABLE vendas_produto (
+    ano_mes     char(7)       NOT NULL,
+    produto     varchar(50)   NOT NULL,
+    pedidos     int           NOT NULL,
+    unidades    int           NOT NULL,
+    faturamento numeric(14,2) NOT NULL,
+    PRIMARY KEY (ano_mes, produto)
+);"
+
+```
+
+**O que entregar:**
+- o job `~/project/jobs/produtos_mensais.py`, que recebe o mês (`AAAA-MM`), lê a partição *raw* do mês e grava `~/project/datalake/curated/vendas_produto/ano_mes=AAAA-MM` com, por produto: `pedidos` (quantidade de linhas), `unidades` (soma de `QUANTIDADE`) e `faturamento` (soma de `VALOR_UNITARIO × QUANTIDADE`, com 2 casas);
+- o DAG `desafio_2` em `~/project/dags/desafio_2.py`, com a mesma agenda do `pedidos_mensal` e três tasks:
+  - `extrair`: copia o arquivo do mês para a camada *raw*;
+  - `transformar`: um `SparkSubmitOperator` no Pool `spark`, com o mês passado por **template**;
+  - `carregar`: grava o mês na tabela `vendas_produto` e pode rodar quantas vezes for preciso sem duplicar nada.
+
+Teste com `airflow dags test desafio_2 2024-04-01`, que processa março de 2024 (seção 6.d). O verificador roda o DAG **duas vezes** para março e confere os 11 produtos contra o arquivo de origem:
+
+```sh
+# D2.2
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/desafio.py | python3 - 2
+
+```
+
+Output esperado (leva cerca de 1 minuto):
+```
+Verificando o desafio 2
+
+Banco e job
+  ✓ tabela vendas_produto com as colunas pedidas
+  ✓ job ~/project/jobs/produtos_mensais.py existe
+
+Código
+  ✓ /home/barbosa/project/dags/desafio_2.py existe
+  ✓ DAG desafio_2 carregado sem erros
+  ✓ agenda mensal por intervalo de dados (CronDataIntervalTimetable)
+  ✓ task extrair
+  ✓ task transformar
+  ✓ task carregar
+  ✓ transformar é um SparkSubmitOperator
+  ✓ transformar usa o Pool spark
+  ✓ o mês chega ao job por template
+
+Execução de março de 2024 (airflow dags test desafio_2 2024-04-01)
+  ✓ 1ª execução: DAG run em success
+  ✓ 1ª execução: 11 produtos em 2024-03, totais corretos
+  ✓ 2ª execução (reprocessamento): DAG run em success
+  ✓ 2ª execução (reprocessamento): 11 produtos em 2024-03, totais corretos
+
+Desafio 2 concluído!
+```
+
+<details>
+<summary>Dicas (abra só se travar)</summary>
+
+- Comece copiando o `pedidos_mensal.py` e o `vendas_mensais.py`: o `extrair` pode ficar igual.
+- Teste o job sozinho antes de pôr no DAG, como na seção 5.b: `spark-submit ~/project/jobs/produtos_mensais.py 2024-03`.
+- Se a 1ª execução passar e a 2ª falhar com chave duplicada, a carga não é idempotente.
+
+</details>
+
+Solução possível: [`desafios/gabarito/desafio_2.py`](desafios/gabarito/desafio_2.py) e [`desafios/gabarito/produtos_mensais.py`](desafios/gabarito/produtos_mensais.py).
+
+---
+
 # Parte 3 — O tempo no Airflow
 
 ## 7. Logical date, data interval, catchup e backfill
@@ -1205,6 +1348,111 @@ Na UI, na Grade do `pedidos_mensal`, clique no quadrado da linha `carregar` na t
 ![Aba XCom da task carregar do DAG pedidos_mensal: return_value com ufs 20, ano_mes 2024-03 e faturamento 2702640; no cabeçalho, número de tentativas 2](images/airflow-07-carregar-xcom.png)
 
 Isso só funciona porque **cada etapa é idempotente**: o `extrair` sobrescreve o arquivo na camada *raw*, o Spark sobrescreve só a partição do mês e o `carregar` apaga e reinsere o mês numa única transação. Se o `carregar` fizesse só `INSERT`, cada reprocessamento duplicaria o faturamento do mês. Num orquestrador, **toda task deve poder rodar de novo com segurança**: retries, backfills e clears fazem isso o tempo todo.
+
+---
+
+## Desafio 3: o DAG herdado
+
+Você herdou um DAG que grava, por dia, o número de pedidos e o faturamento na tabela `vendas_dia`. Em produção ele "funcionava": rodava todo dia e processava o dia anterior. Agora o time precisa da **primeira semana de março de 2024**, e o DAG não serve para reprocessar nada.
+
+Crie a tabela e o DAG como estão:
+
+```sh
+# D3.1
+psql -d ecommerce -c "CREATE TABLE vendas_dia (dia date NOT NULL, pedidos int NOT NULL, faturamento numeric(14,2) NOT NULL);"
+
+```
+
+```sh
+# D3.2
+cat > ~/project/dags/desafio_3.py <<'EOF'
+"""Vendas por dia: grava no PostgreSQL o total de pedidos e o faturamento de cada dia."""
+import csv
+import gzip
+from datetime import datetime, timedelta
+
+from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.sdk import dag, task
+
+
+@dag(
+    schedule="@daily",
+    start_date=datetime(2024, 3, 1),
+    end_date=datetime(2024, 3, 31),
+    catchup=False,
+    tags=["desafio"],
+)
+def desafio_3():
+
+    @task
+    def carregar_dia():
+        dia = (datetime.now() - timedelta(days=1)).date()          # ontem
+        arquivo = f"/opt/lab-dados/pedidos/pedidos-{dia:%Y-%m}.csv.gz"
+        pedidos, faturamento = 0, 0.0
+        with gzip.open(arquivo, "rt") as f:
+            for linha in csv.DictReader(f, delimiter=";"):
+                if linha["DATA_CRIACAO"].startswith(dia.isoformat()):
+                    pedidos += 1
+                    faturamento += float(linha["VALOR_UNITARIO"]) * int(linha["QUANTIDADE"])
+
+        hook = PostgresHook(postgres_conn_id="postgres_ecommerce")
+        hook.run("INSERT INTO vendas_dia (dia, pedidos, faturamento) VALUES (%s, %s, %s)",
+                 parameters=(dia, pedidos, round(faturamento, 2)))
+        print(f"[desafio_3] {dia}: {pedidos} pedidos, R$ {faturamento:.2f}")
+
+    carregar_dia()
+
+
+desafio_3()
+EOF
+
+```
+
+**O que fazer:**
+1. Espere o DAG aparecer (`aguardar-dag desafio_3`), despause-o e tente processar de 1 a 7 de março de 2024 com um backfill (seção 7.c). Leia o log da task que falhou: o erro conta o que está errado.
+2. Corrija o DAG. O dia processado precisa vir da **execução**, e rodar o mesmo dia duas vezes não pode duplicar a linha.
+3. Processe de 1 a 7 de março de 2024. No fim, `vendas_dia` deve ter **um registro por dia**, só desses sete dias.
+
+O verificador confere os sete dias contra o arquivo de origem e, em seguida, **limpa e reexecuta o período inteiro** com `airflow tasks clear`: se a carga não for idempotente, os dias aparecem duplicados.
+
+```sh
+# D3.3
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/desafio.py | python3 - 3
+
+```
+
+Output esperado:
+```
+Verificando o desafio 3
+
+Código
+  ✓ /home/barbosa/project/dags/desafio_3.py existe
+  ✓ DAG desafio_3 carregado sem erros
+  ✓ o dia não vem do relógio (now/today)
+
+Resultado do backfill
+  ✓ vendas_dia: 7 dias (2024-03-01 a 2024-03-07), um registro por dia, totais corretos
+
+Reprocessamento (o verificador limpa e reexecuta todo o período)
+  · execuções limpas; aguardando o Airflow reprocessar...
+  ✓ reprocessamento terminou em success
+  ✓ 7 task instances reexecutadas depois da limpeza
+  ✓ depois do reprocessamento: 7 dias (2024-03-01 a 2024-03-07), um registro por dia, totais corretos
+
+Desafio 3 concluído!
+```
+
+<details>
+<summary>Dicas (abra só se travar)</summary>
+
+- Qual arquivo o DAG tentou abrir? De que mês ele é?
+- No Airflow 3, `schedule="@daily"` é um `CronTriggerTimetable`: a execução não tem um intervalo de dados (seção 7.a). Escolha entre um `CronDataIntervalTimetable` e a `logical_date`, e confira qual dia cada execução processa.
+- As execuções que falharam podem ser refeitas com `airflow tasks clear` ou com `--reprocess-behavior failed` no backfill.
+- Se sobrar no banco alguma linha de uma tentativa errada, apague-a com um `DELETE`.
+
+</details>
+
+Solução possível: [`desafios/gabarito/desafio_3.py`](desafios/gabarito/desafio_3.py).
 
 ---
 
@@ -1498,6 +1746,80 @@ Quando o Triggerer voltou, ele retomou a espera, encontrou o arquivo e devolveu 
 
 ---
 
+## Desafio 4: o arquivo do parceiro
+
+Uma transportadora parceira deposita, quando quer, um arquivo de fretes em `~/project/datalake/parceiro/frete-AAAA-MM.csv` (colunas separadas por `;`, com cabeçalho). Para carregá-lo, é preciso consultar uma API da transportadora, que é instável. E, às vezes, o arquivo chega vazio.
+
+A API é simulada por esta função, que falha nas duas primeiras tentativas. Copie-a para o seu DAG e chame-a na task de carga:
+
+```python
+def consultar_api_frete(ti):
+    """API do parceiro (simulada): falha nas duas primeiras tentativas."""
+    if ti.try_number < 3:
+        raise ConnectionError(f"Tentativa {ti.try_number}: API de frete indisponivel")
+```
+
+**O que entregar:** o DAG `desafio_4` em `~/project/dags/desafio_4.py`, sem agenda e com:
+- `esperar_arquivo`: espera um `frete-*.csv` na pasta **sem ocupar um slot de execução** enquanto espera, verificando a cada 10 s e desistindo depois de 10 minutos;
+- `carregar_frete`: lê o arquivo e imprime quantas linhas de dados ele tem.
+  - Se o arquivo não tiver nenhuma linha de dados, a task **falha de vez, sem novas tentativas**: tentar de novo não muda o arquivo.
+  - Se tiver, ela chama `consultar_api_frete(ti)` e precisa **sobreviver às falhas da API**: até 3 novas tentativas, com intervalo de 5 s crescendo exponencialmente.
+- `arquivar`: move o arquivo para `~/project/datalake/parceiro/processados/`, **qualquer que seja** o resultado da carga;
+- quando a carga falhar, o **DAG run termina como `failed`** e grava em `~/project/alertas.log` uma linha com `desafio_4`, por um callback no nível do DAG.
+
+O verificador dispara o DAG duas vezes e faz o papel da transportadora: na primeira, grava um arquivo com 3 linhas; na segunda, um arquivo só com o cabeçalho.
+
+```sh
+# D4.1
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/desafio.py | python3 - 4
+
+```
+
+Output esperado (leva cerca de 1 minuto):
+```
+Verificando o desafio 4
+
+Código
+  ✓ /home/barbosa/project/dags/desafio_4.py existe
+  ✓ DAG desafio_4 carregado sem erros
+  ✓ task esperar_arquivo
+  ✓ esperar_arquivo é um FileSensor deferrable
+  ✓ task carregar_frete
+  ✓ carregar_frete com 3 retries e backoff exponencial
+  ✓ arquivar com trigger_rule all_done
+  ✓ callback de falha no nível do DAG
+
+Cenário 1: o arquivo chega e a API falha duas vezes
+  ✓ sem arquivo, o sensor fica em deferred
+  · frete-2024-03.csv gravado com 3 linhas; aguardando o DAG run...
+  ✓ DAG run em success
+  ✓ carregar_frete passou na 3ª tentativa
+  ✓ o arquivo foi arquivado
+
+Cenário 2: o arquivo chega vazio
+  · frete-2024-04.csv gravado só com o cabeçalho; aguardando o DAG run...
+  ✓ DAG run em failed
+  ✓ carregar_frete falhou sem novas tentativas
+  ✓ alerta registrado em ~/project/alertas.log
+  ✓ arquivar rodou mesmo com a falha
+
+Desafio 4 concluído!
+```
+
+<details>
+<summary>Dicas (abra só se travar)</summary>
+
+- Para falhar sem gastar as novas tentativas: `from airflow.sdk.exceptions import AirflowFailException`.
+- O intervalo crescente é o parâmetro `retry_exponential_backoff=True` da task.
+- O callback do DAG vai no `@dag(on_failure_callback=...)`, e recebe o `context` com o `dag_run`.
+- Se, com o arquivo vazio, o DAG run terminar em `success`, reveja a seção 8.b: quem decide o estado do DAG run são as **folhas**.
+
+</details>
+
+Solução possível: [`desafios/gabarito/desafio_4.py`](desafios/gabarito/desafio_4.py).
+
+---
+
 # Parte 5 — Pipelines encadeados por dados
 
 ## 10. Assets, Dynamic Task Mapping e branching
@@ -1728,6 +2050,75 @@ ola_airflow.py      | 0:00:00.001546 | 1       | 2        | ola_airflow
 **Configuração fora do código.** Endereços e credenciais em **Connections**; parâmetros de negócio em **Variables**; limites de recursos compartilhados em **Pools**.
 
 **Teste antes de agendar.** `airflow dags list-import-errors` para erros de sintaxe, `airflow tasks render` para templates e `airflow dags test` para o fluxo completo.
+
+---
+
+## Desafio 5: destaques por UF
+
+O marketing quer, a cada mês carregado, a lista das UFs que passaram de um faturamento mínimo. O limite é deles: precisa poder mudar sem alterar o código.
+
+**O que entregar:**
+- a Variable `limite_destaque_uf`, com o valor `250000`;
+- o DAG `desafio_5` em `~/project/dags/desafio_5.py`, disparado **por cada atualização** do Asset `ecommerce.vendas_uf`, com:
+  - `ufs_em_destaque`: as UFs do mês com faturamento maior ou igual ao limite (o mês vem do `extra` do evento, como no `relatorio_vendas`);
+  - `ha_destaques`: um **branch** que segue para `publicar_destaque` se houver alguma UF, ou para `sem_destaques` se não houver;
+  - `publicar_destaque`: **uma task instance por UF**, cada uma gravando `~/project/relatorios/destaques/<ano_mes>/<UF>.txt`;
+  - `consolidar`: roda **nos dois caminhos** e atualiza o Asset `ecommerce.destaques_uf`, com o extra `{"ano_mes": ..., "ufs": <quantidade de UFs>}`.
+
+O verificador emite eventos do Asset `ecommerce.vendas_uf` para novembro de 2024, como faria o `pedidos_mensal`: um com o seu limite e outro com um limite que nenhuma UF atinge. Depois, ele restaura o seu valor. O `relatorio_vendas` também roda a cada evento, porque também depende do Asset.
+
+```sh
+# D5.1
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/desafio.py | python3 - 5
+
+```
+
+Output esperado:
+```
+Verificando o desafio 5
+
+Código
+  ✓ /home/barbosa/project/dags/desafio_5.py existe
+  ✓ DAG desafio_5 carregado sem erros
+  ✓ agendado pelo Asset ecommerce.vendas_uf
+  ✓ task ufs_em_destaque
+  ✓ task ha_destaques
+  ✓ task publicar_destaque
+  ✓ task sem_destaques
+  ✓ task consolidar
+  ✓ consolidar atualiza o Asset ecommerce.destaques_uf
+  ✓ Variable limite_destaque_uf = 250000
+
+Cenário 1: novembro de 2024 com o limite de R$ 250000
+  · evento de ecommerce.vendas_uf emitido (ano_mes=2024-11); aguardando o desafio_5...
+  ✓ o evento disparou o desafio_5, em success
+  ✓ publicar_destaque mapeada em 5 task instances (DF, ES, MG, RJ, SP)
+  ✓ um arquivo por UF em ~/project/relatorios/destaques/2024-11
+  ✓ sem_destaques ficou skipped
+  ✓ consolidar rodou
+  ✓ ecommerce.destaques_uf atualizado por esta execução, extra {ano_mes: 2024-11, ufs: 5}
+
+Cenário 2: o mesmo mês com um limite que nenhuma UF atinge
+  · limite temporário de R$ 1 bilhão; evento emitido; aguardando o desafio_5...
+  · limite_destaque_uf restaurado para 250000
+  ✓ desafio_5 em success
+  ✓ sem_destaques rodou
+  ✓ consolidar rodou
+  ✓ ecommerce.destaques_uf atualizado por esta execução, extra {ano_mes: 2024-11, ufs: 0}
+
+Desafio 5 concluído!
+```
+
+<details>
+<summary>Dicas (abra só se travar)</summary>
+
+- O branch pode devolver o `task_id` de uma task mapeada (`publicar_destaque`).
+- Depois de um branch, uma das entradas da junção fica `skipped`. Com a regra padrão (`all_success`), a junção também seria pulada: veja as **trigger rules** da seção 8.
+- O extra do Asset produzido é gravado como na task `carregar` do `pedidos_mensal`: `outlet_events[...].extra = {...}`.
+
+</details>
+
+Solução possível: [`desafios/gabarito/desafio_5.py`](desafios/gabarito/desafio_5.py).
 
 ---
 
@@ -2961,6 +3352,65 @@ airflow dags pause cdc_pedidos >/dev/null
 
 ---
 
+## Desafio 6: o relatório de anteontem
+
+O time comercial pede o relatório de recusados de **anteontem**: o dia anterior ao D-1 desta parte. Nenhum DAG processou esse dia, porque, com `catchup=False`, cada ingestão só criou a execução mais recente. O gerador tem o histórico desde 7 dias antes do dia zero, então os dados estão lá, nas três fontes.
+
+O dia que o comercial quer, a partir do dia zero das fontes:
+
+```sh
+# D6.1
+DIA2=$(date -d "$(gerador status | awk '/Dia zero/ {print $3}') -2 days" +%F)
+echo "$DIA2"
+
+```
+
+**O que entregar:** o relatório de `$DIA2` publicado, com o CSV em `~/project/relatorios/` e as linhas na tabela `recusados_d1`, **sem mudar nenhum DAG**: só operando o Airflow pela CLI.
+
+O verificador confere as execuções das três fontes e do relatório para essa partição, e os números do relatório. Como os dias anteriores ao dia zero têm sempre os mesmos dados, os totais são os mesmos para todos.
+
+```sh
+# D6.2
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/desafio.py | python3 - 6
+
+```
+
+Output esperado:
+```
+Verificando o desafio 6
+
+Fontes
+  ✓ gerador respondendo em fontes:8090
+  · dia zero 2026-11-29; D-2 = 2026-11-27, com 101 pagamentos recusados legítimos na origem
+
+As três fontes da partição 2026-11-27
+  ✓ clientes (full): ingestao_clientes com a partição 2026-11-27 em success
+  ✓ pagamentos (delta): ingestao_pagamentos com a partição 2026-11-27 em success
+  ✓ pedidos (CDC, fechamento do dia): pedidos_estado com a partição 2026-11-27 em success
+
+O relatório
+  ✓ relatorio_recusados da partição 2026-11-27 em success
+  ✓ recusados_d1 de 2026-11-27: 101 pedidos, R$ 117970.00
+  ✓ /home/barbosa/project/relatorios/recusados-2026-11-27.csv gravado
+  ✓ o CSV tem os 101 pedidos
+
+Desafio 6 concluído!
+```
+
+<details>
+<summary>Dicas (abra só se travar)</summary>
+
+- `airflow dags clear --partition-key` (seção 15) só refaz execuções que **já existem**. Para criar a de um dia que nunca rodou, veja `airflow backfill create --help`: em DAGs particionados, as datas do backfill viram chaves de partição.
+- Se o backfill disser que criou 0 execuções, as datas são **instantes** no fuso do DAG (`--to-date 2026-11-27` é a meia-noite desse dia). Compare com o horário de cada ingestão.
+- O relatório não se dispara à mão: ele roda quando as três fontes publicam a **mesma** partição (seção 14.a).
+- O fechamento dos pedidos depende da marca d'água: para anteontem, ela já passou há muito tempo.
+
+</details>
+
+Solução possível: [`desafios/gabarito/desafio_6.sh`](desafios/gabarito/desafio_6.sh). Repare que ela não muda nenhuma linha de código: reprocessar um dia, numa plataforma bem desenhada, é **operação**, não desenvolvimento.
+
+---
+
 # Apêndices
 
 ## A. Referência rápida de comandos
@@ -2995,6 +3445,14 @@ airflow dags pause cdc_pedidos >/dev/null
 | `airflow assets list` | Assets |
 | `airflow config get-value <seção> <chave>` | Valor efetivo de uma configuração |
 | `airflow dags clear <dag> --partition-key <AAAA-MM-DD> -y` | Reprocessa a execução de uma partição (Parte 6) |
+
+### Desafios
+
+| Comando | Descrição |
+|---|---|
+| `curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/scripts/desafio.py \| python3 - <N>` | Verifica o desafio `N` (1 a 6) |
+
+As soluções possíveis ficam em [`desafios/gabarito`](desafios/gabarito). Elas são uma referência para comparar, não a única resposta certa.
 
 ### Fontes (Parte 6)
 
@@ -3075,4 +3533,4 @@ O container `fontes` fica na mesma rede do `airflow-lab`, que já o encontra pel
 
 ## Parabéns!
 
-Você construiu um pipeline de dados orquestrado de ponta a ponta: agendado por intervalos de dados, testado antes de rodar, reprocessável sem duplicar dados, resiliente a falhas e encadeado a um segundo pipeline pela atualização dos dados. Se fez a Parte 6, também ligou o Airflow a fontes vivas, com carga full, delta e CDC, e fechou um relatório diário que só roda quando as três entregam o mesmo dia. No laboratório [airflow-cluster-administration](https://github.com/labzinho/airflow-cluster-administration), o foco passa a ser o outro lado: operar o Airflow em cluster, com CeleryExecutor, vários schedulers e workers, e o que acontece quando cada componente cai.
+Você construiu um pipeline de dados orquestrado de ponta a ponta: agendado por intervalos de dados, testado antes de rodar, reprocessável sem duplicar dados, resiliente a falhas e encadeado a um segundo pipeline pela atualização dos dados. Se fez a Parte 6, também ligou o Airflow a fontes vivas, com carga full, delta e CDC, e fechou um relatório diário que só roda quando as três entregam o mesmo dia. Se resolveu os desafios, escreveu seis pipelines sem roteiro, do primeiro DAG ao reprocessamento de uma partição, e um verificador conferiu cada um. No laboratório [airflow-cluster-administration](https://github.com/labzinho/airflow-cluster-administration), o foco passa a ser o outro lado: operar o Airflow em cluster, com CeleryExecutor, vários schedulers e workers, e o que acontece quando cada componente cai.

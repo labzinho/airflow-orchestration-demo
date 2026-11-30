@@ -561,8 +561,9 @@ def desafio_6():
         estados = [r["state"] for r in runs_da_particao(dag_id, d2)]
         checar("success" in estados, f"{fonte}: {dag_id} com a partição {d2} em success",
                f"{fonte}: {dag_id} sem execução da partição {d2} em success (encontrei {estados or 'nenhuma'})",
-               "'airflow dags clear --partition-key' só refaz execuções que existem; para criar a de um dia "
-               "que nunca rodou, veja 'airflow backfill create --help'")
+               "'dags clear --partition-key' só refaz execuções que existem; para criar a de um dia que nunca rodou, "
+               "use 'airflow backfill create'. Se ele criou 0 execuções, lembre que as datas são instantes "
+               "(meia-noite, no fuso do DAG) e compare com o horário de cada ingestão")
 
     secao("O relatório")
     estados = [r["state"] for r in runs_da_particao("relatorio_recusados", d2)]

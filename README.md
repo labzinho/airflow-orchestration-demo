@@ -1409,7 +1409,7 @@ EOF
 ```
 
 **O que fazer:**
-1. Despause o DAG e tente processar de 1 a 7 de março de 2024 com um backfill (seção 7.c). Leia o log da task que falhou: o erro conta o que está errado.
+1. Espere o DAG aparecer (`aguardar-dag desafio_3`), despause-o e tente processar de 1 a 7 de março de 2024 com um backfill (seção 7.c). Leia o log da task que falhou: o erro conta o que está errado.
 2. Corrija o DAG. O dia processado precisa vir da **execução**, e rodar o mesmo dia duas vezes não pode duplicar a linha.
 3. Processe de 1 a 7 de março de 2024. No fim, `vendas_dia` deve ter **um registro por dia**, só desses sete dias.
 
@@ -3400,7 +3400,8 @@ Desafio 6 concluído!
 <details>
 <summary>Dicas (abra só se travar)</summary>
 
-- `airflow dags clear --partition-key` (seção 15) só refaz execuções que **já existem**. Para criar a de um dia que nunca rodou, veja `airflow backfill create --help`: em DAGs particionados, as datas do backfill são as chaves de partição.
+- `airflow dags clear --partition-key` (seção 15) só refaz execuções que **já existem**. Para criar a de um dia que nunca rodou, veja `airflow backfill create --help`: em DAGs particionados, as datas do backfill viram chaves de partição.
+- Se o backfill disser que criou 0 execuções, as datas são **instantes** no fuso do DAG (`--to-date 2026-11-27` é a meia-noite desse dia). Compare com o horário de cada ingestão.
 - O relatório não se dispara à mão: ele roda quando as três fontes publicam a **mesma** partição (seção 14.a).
 - O fechamento dos pedidos depende da marca d'água: para anteontem, ela já passou há muito tempo.
 

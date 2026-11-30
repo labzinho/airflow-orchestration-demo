@@ -23,6 +23,7 @@ Os comandos são copy-paste no terminal do laboratório, na ordem em que aparece
 - Tornar um pipeline resiliente com **retries**, **callbacks de falha** e **trigger rules**.
 - Esperar a chegada de um arquivo com um **sensor deferrable** e explicar o papel do **Triggerer**.
 - Encadear pipelines por dados com **Assets** e usar **Dynamic Task Mapping** e **branching**.
+- *(Parte 6, avançada)* Ingerir fontes com carga **full**, **delta** e **CDC** (Debezium + Kafka), agendar por **partições** (`CronPartitionTimetable`, `PartitionedAssetTimetable`) e reprocessar um dia com `airflow dags clear --partition-key`.
 
 ---
 
@@ -31,6 +32,7 @@ Os comandos são copy-paste no terminal do laboratório, na ordem em que aparece
 - Acesso ao **AWS Academy** (o ambiente é uma instância EC2 de **8 GB de RAM** criada pelo script `launch-lab.sh`, logo a seguir).
 - Um navegador. Nada precisa ser instalado: o Airflow, o cluster Spark, o PostgreSQL e os dados já vêm prontos no ambiente.
 - Noções de Python e de DataFrames do Spark (as do curso bastam).
+- Para a Parte 6 (opcional): uma **segunda instância EC2** (4 GB de RAM), criada pelo script `launch-lab-fontes.sh`.
 
 Fora da aula, o mesmo ambiente roda em qualquer máquina com **Docker** — veja o [Apêndice D](#d-execução-local).
 
@@ -65,6 +67,14 @@ Fora da aula, o mesmo ambiente roda em qualquer máquina com **Docker** — veja
 
 10. [Assets, Dynamic Task Mapping e branching](#10-assets-dynamic-task-mapping-e-branching)
 11. [Boas práticas](#11-boas-práticas)
+
+**Parte 6 — Avançado: três fontes, três formas de captura** *(opcional)*
+
+12. [A instância de fontes](#12-a-instância-de-fontes)
+13. [Três formas de captura](#13-três-formas-de-captura)
+14. [O relatório D-1](#14-o-relatório-d-1)
+15. [Quando os dados não chegam na hora](#15-quando-os-dados-não-chegam-na-hora)
+16. [Full, delta ou CDC?](#16-full-delta-ou-cdc)
 
 **Apêndices**
 
@@ -141,6 +151,8 @@ Se a sessão do AWS Academy expirar, a instância será parada. **Não execute o
 2. Selecione a sua instância **`lab-airflow-orchestration-<data e hora>`** (se houver mais de uma, a mais recente) e clique em **Instance state** > **Start instance**.
 3. Aguarde o status **Running** e copie o novo **Public IPv4 address** (ele muda a cada reinício).
 4. Acesse `http://<NOVO_IP_PUBLICO>:8080`. O container reinicia automaticamente; os seus DAGs, as execuções registradas e as tabelas do PostgreSQL são preservados.
+
+Se você já estiver na Parte 6, ligue também a instância **`lab-airflow-fontes-<data e hora>`**. O IP privado dela não muda, e o nome `fontes` volta a apontar para ele sozinho.
 
 ### O que acontece na subida do container
 
@@ -1719,6 +1731,1229 @@ ola_airflow.py      | 0:00:00.001546 | 1       | 2        | ola_airflow
 
 ---
 
+# Parte 6 — Avançado: três fontes, três formas de captura
+
+> **Parte opcional.** Leva cerca de 90 minutos e usa uma **segunda instância EC2**, com os sistemas de origem da empresa. As Partes 1 a 5 não dependem dela.
+
+Até aqui, os dados chegavam prontos: um arquivo por mês, numa pasta. Na prática, cada sistema da empresa entrega os seus dados de um jeito e num horário. Nesta parte, um relatório depende de três fontes, cada uma capturada de uma forma diferente:
+
+| Fonte | Sistema de origem | Captura | Quando o dia fica pronto |
+|---|---|---|---|
+| Clientes | CRM (`crm.clientes`) | **Full**: a tabela inteira, todo dia | 01:00 |
+| Pagamentos | Serviço de pagamentos (`pagamentos.pagamentos`) | **Delta**: só as linhas que mudaram, pela coluna `atualizado_em` | 03:00 |
+| Pedidos | Loja (`loja.pedidos`) | **CDC** (*change data capture*): cada INSERT e UPDATE vira um evento no Kafka | quando o fluxo de eventos passa da meia-noite |
+
+O relatório é o do desafio do laboratório [pyspark-poo](https://github.com/labzinho/pyspark-poo), agora diário: os pedidos do **dia anterior (D-1)** cujo pagamento foi **recusado** (`status=false`) embora a avaliação antifraude o considere **legítimo** (`fraude=false`). São vendas que o time comercial pode recuperar: o relatório traz a UF, a forma de pagamento, o valor total, a data do pedido e o nome e o e-mail do cliente.
+
+![Arquitetura da Parte 6: a instância de fontes (MySQL com os bancos crm, pagamentos e loja, Kafka, Kafka Connect com Debezium e o gerador de dados) e a instância da plataforma (Airflow, Spark e datalake); clientes chegam por carga full, pagamentos por delta e pedidos por CDC via Kafka; o relatório D-1 sai quando as três fontes entregam o mesmo dia](diagramas/08-arquitetura-fontes.svg)
+
+As fontes ficam numa instância separada, como em produção: o orquestrador não roda na máquina do banco transacional, e o Airflow e o Spark chegam a elas pela rede.
+
+## 12. A instância de fontes
+
+### 12.a. Subindo a segunda instância
+
+No **CloudShell** (o mesmo do [Passo 1](#passo-1-abrir-o-aws-cloudshell)), com a instância do Airflow já criada:
+
+```sh
+curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/main/launch-lab-fontes.sh | bash
+
+```
+
+O script cria a instância `lab-airflow-fontes-<data e hora>` na **mesma subnet e no mesmo Security Group** da instância do Airflow, libera o tráfego entre as duas (uma regra do Security Group que aceita conexões vindas dele mesmo) e, no fim, mostra o **IP privado** das fontes:
+
+```
+ IP privado (fontes): 172.31.20.15
+ No terminal da IDE:  configurar-fontes 172.31.20.15
+```
+
+O IP privado não muda quando a instância é parada e religada. Aguarde de 2 a 3 minutos para o Docker baixar a imagem. Fora da AWS, veja o [Apêndice D](#d-execução-local).
+
+A instância roda um container com quatro serviços:
+
+| Serviço | Porta | Papel |
+|---|---|---|
+| MySQL 8.4 | `3306` | Bancos `crm`, `pagamentos` e `loja`, com o *binlog* (o log de alterações) ligado para o CDC |
+| Kafka 4.3 | `9092` | Recebe os eventos de CDC dos pedidos |
+| Kafka Connect + Debezium | `8083` | Lê o binlog do MySQL e publica cada alteração no Kafka |
+| Gerador de dados | `8090` | Simula a empresa funcionando: clientes, pedidos e pagamentos chegando o tempo todo |
+
+### 12.b. Apontando a plataforma para as fontes
+
+De volta ao **terminal da IDE**, aponte o nome `fontes` para o IP privado mostrado pelo script:
+
+```sh
+# 12.b.1
+configurar-fontes <IP-PRIVADO-DAS-FONTES>
+
+```
+
+Output esperado:
+```
+[configurar-fontes] fontes -> 172.24.0.2
+  ✓ MySQL          fontes:3306
+  ✓ Kafka          fontes:9092
+  ✓ Kafka Connect  fontes:8083
+  ✓ gerador        fontes:8090
+```
+
+O comando grava o endereço no `/etc/hosts` do container (e no workspace, para sobreviver a reinícios) e testa as quatro portas. Daqui em diante, tudo usa o nome `fontes`.
+
+### 12.c. O que há nas fontes
+
+O gerador começou a trabalhar quando a instância subiu: criou o histórico dos **7 dias anteriores** e segue gerando, ao vivo, cerca de 2 mil pedidos por dia (um a cada 45 segundos, em média), com os pagamentos de cada um e alguns cadastros novos. Um resumo por dia, no horário de São Paulo:
+
+```sh
+# 12.c.1
+gerador status
+
+```
+
+Output esperado:
+```
+Dia zero: 2026-11-29   Marca d'agua: 2026-11-29T21:52:25-03:00   Clientes: 15168
+DIA         PEDIDOS PAGAMENTOS RECUSADOS_LEGITIMOS VALOR_RECUSADO CLIENTES_NOVOS
+2026-11-22     2059       1967                  97      124555.00             27
+2026-11-23     1900       1903                 102      115543.50             24
+2026-11-24     1953       1913                 105      139630.00             19
+2026-11-25     1984       1966                  90      136639.50             26
+2026-11-26     1900       1893                  96      156477.50             15
+2026-11-27     1951       1919                 101      115593.00             22
+2026-11-28     1944       1926                  91      102220.50             18
+2026-11-29     1780       1751                  79      123125.50             17
+```
+
+O **dia zero** é o dia em que a instância de fontes subiu. Os dias anteriores a ele têm **sempre os mesmos números**, para qualquer aluno e qualquer data: o gerador usa uma semente fixa para cada dia. As datas mudam; as contagens e os valores, não. A última linha, a de hoje, cresce ao vivo.
+
+> **Faça a Parte 6 no mesmo dia em que subir a instância de fontes.** As saídas esperadas são as do dia anterior ao dia zero (o "D-1" da linha de 2026-11-28 acima). Se você voltar num outro dia, o D-1 será outro, e os números também.
+
+Uma olhada no banco de pagamentos, com o cliente `mysql`:
+
+```sh
+# 12.c.2
+DIA=$(TZ=America/Sao_Paulo date -d yesterday +%F)
+echo "D-1: $DIA"
+mysql -h fontes -u airflow -pairflow -t -e "
+SELECT forma_pagamento, status, fraude, COUNT(*) AS pagamentos
+FROM pagamentos.pagamentos
+WHERE processado_em >= '$DIA 03:00' AND processado_em < DATE_ADD('$DIA 03:00', INTERVAL 1 DAY)
+GROUP BY forma_pagamento, status, fraude ORDER BY forma_pagamento, status, fraude;" 2>/dev/null
+
+```
+
+Output esperado:
+```
+D-1: 2026-11-28
++-----------------+--------+--------+------------+
+| forma_pagamento | status | fraude | pagamentos |
++-----------------+--------+--------+------------+
+| BOLETO          |      0 |      0 |          3 |
+| BOLETO          |      0 |      1 |          9 |
+| BOLETO          |      1 |      0 |         67 |
+| CARTAO_CREDITO  |      0 |      0 |         62 |
+| CARTAO_CREDITO  |      0 |      1 |        120 |
+| CARTAO_CREDITO  |      1 |      0 |       1093 |
+| PIX             |      0 |      0 |         26 |
+| PIX             |      0 |      1 |         38 |
+| PIX             |      1 |      0 |        508 |
++-----------------+--------+--------+------------+
+```
+
+A variável `DIA` guarda o D-1 (ontem, no horário de São Paulo); as seções seguintes a usam. No banco, as datas ficam em **UTC**: o dia de São Paulo vai das 03:00 de um dia às 03:00 do seguinte. As linhas com `status = 0` e `fraude = 0` são os recusados legítimos: os do relatório.
+
+## 13. Três formas de captura
+
+### 13.a. Connections e a tabela do relatório
+
+As fontes entram no Airflow como **Connections**, como na seção 4.b. Os jobs Spark recebem host, porta, usuário e senha por elas:
+
+```sh
+# 13.a.1
+airflow connections add mysql_fontes --conn-uri mysql://airflow:airflow@fontes:3306 2>&1 | grep Successfully
+airflow connections add kafka_fontes --conn-type generic --conn-host fontes --conn-port 9092 2>&1 | grep Successfully
+psql -d ecommerce -c "
+CREATE TABLE recusados_d1 (
+    dia             date          NOT NULL,
+    id_pedido       char(36)      NOT NULL,
+    uf              char(2)       NOT NULL,
+    forma_pagamento varchar(20)   NOT NULL,
+    valor_total     numeric(12,2) NOT NULL,
+    data_pedido     timestamp     NOT NULL,
+    nome            varchar(100),
+    email           varchar(150),
+    PRIMARY KEY (dia, id_pedido)
+);"
+
+```
+
+Output esperado:
+```
+Successfully added `conn_id`=mysql_fontes
+Successfully added `conn_id`=kafka_fontes
+CREATE TABLE
+```
+
+### 13.b. Full: o cadastro de clientes
+
+O cadastro tem 15 mil clientes. É pequeno: copiar a tabela inteira todo dia custa segundos e dispensa saber o que mudou. É a carga **full**, e cada dia vira um **snapshot** (uma fotografia) numa partição própria. O job Spark lê a tabela pelo **JDBC** e grava em `raw/clientes/dt=AAAA-MM-DD`:
+
+```sh
+# 13.b.1
+cat > ~/project/jobs/clientes_full.py <<'EOF'
+"""Carga full do cadastro de clientes (crm.clientes). Uso: spark-submit clientes_full.py AAAA-MM-DD"""
+import os
+import sys
+
+from pyspark.sql import SparkSession, functions as F
+
+dia = sys.argv[1]
+DATALAKE = "/home/barbosa/project/datalake"
+
+spark = (SparkSession.builder
+         .appName(f"clientes_full_{dia}")
+         .config("spark.sql.session.timeZone", "UTC")
+         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("WARN")
+
+# Tabela inteira, como está AGORA: o snapshot "do dia" é o estado na hora da extração
+clientes = (spark.read.format("jdbc")
+            .option("url", os.environ["MYSQL_URL"])
+            .option("user", os.environ["MYSQL_USER"])
+            .option("password", os.environ["MYSQL_PASSWORD"])
+            .option("dbtable", "crm.clientes")
+            .load()
+            .withColumn("extraido_em", F.current_timestamp())
+            .withColumn("dt", F.lit(dia)))
+
+(clientes.coalesce(1)
+ .write.mode("overwrite")
+ .partitionBy("dt")
+ .parquet(f"{DATALAKE}/raw/clientes"))
+
+snapshot = spark.read.parquet(f"{DATALAKE}/raw/clientes").where(F.col("dt") == dia)
+fim_do_dia = F.to_utc_timestamp(F.date_add(F.lit(dia).cast("date"), 1), "America/Sao_Paulo")
+depois = snapshot.where(F.col("criado_em") >= fim_do_dia).count()
+alterados = snapshot.where((F.col("atualizado_em") >= fim_do_dia) & (F.col("criado_em") < fim_do_dia)).count()
+print(f"[clientes_full] {dia}: {snapshot.count()} clientes no snapshot "
+      f"({depois} cadastrados e {alterados} alterados depois do fim do dia)")
+spark.stop()
+EOF
+
+```
+
+O DAG roda todo dia à 01:00 de São Paulo e processa o dia anterior:
+
+```sh
+# 13.b.2
+cat > ~/project/dags/ingestao_clientes.py <<'EOF'
+"""Carga full diaria do cadastro de clientes (CRM), a 01:00 de Sao Paulo, com o snapshot do dia anterior."""
+from datetime import datetime
+
+from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
+from airflow.sdk import Asset, CronPartitionTimetable, dag, task
+
+CLIENTES = Asset("fontes.clientes")
+MYSQL = {
+    "MYSQL_URL": "jdbc:mysql://{{ conn.mysql_fontes.host }}:{{ conn.mysql_fontes.port }}/?connectionTimeZone=UTC",
+    "MYSQL_USER": "{{ conn.mysql_fontes.login }}",
+    "MYSQL_PASSWORD": "{{ conn.mysql_fontes.password }}",
+}
+
+
+@dag(
+    # roda todo dia a 01:00 e processa a particao do dia anterior (partition_key = AAAA-MM-DD)
+    schedule=CronPartitionTimetable("0 1 * * *", timezone="America/Sao_Paulo", run_offset=-1, key_format="%Y-%m-%d"),
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["fontes"],
+)
+def ingestao_clientes():
+
+    extrair = SparkSubmitOperator(
+        task_id="extrair",
+        conn_id="spark_default",
+        application="/home/barbosa/project/jobs/clientes_full.py",
+        application_args=["{{ dag_run.partition_key }}"],
+        env_vars=MYSQL,
+        name="clientes_full",
+        pool="spark",
+    )
+
+    @task(outlets=[CLIENTES])
+    def publicar(dag_run=None, outlet_events=None):
+        outlet_events[CLIENTES].add_partitions(dag_run.partition_key)
+        print(f"Asset fontes.clientes: particao {dag_run.partition_key}")
+
+    extrair >> publicar()
+
+
+ingestao_clientes()
+EOF
+
+```
+
+Três recursos novos:
+
+| Recurso | Onde | O que faz |
+|---|---|---|
+| **Agenda por partição** | `CronPartitionTimetable(..., run_offset=-1, key_format="%Y-%m-%d")` | Em vez de um *data interval* (seção 7), cada execução recebe uma **chave de partição**: a execução da 01:00 do dia 29 processa a partição `2026-11-28`. O `run_offset=-1` diz "a partição do dia anterior ao da execução" |
+| **`dag_run.partition_key`** | `application_args` e `publicar` | A chave da execução (`AAAA-MM-DD`), disponível nos templates e nas tasks |
+| **Partição no Asset** | `outlet_events[CLIENTES].add_partitions(...)` | O evento do Asset diz **qual dia** ficou pronto, não só que o Asset foi atualizado |
+
+As credenciais chegam ao job por `env_vars`, com templates que leem a Connection (`{{ conn.mysql_fontes.password }}`): nada de senha no código.
+
+### 13.c. Delta: os pagamentos
+
+A tabela de pagamentos cresce sem parar; copiá-la inteira todo dia não escala. A carga **delta** traz só as linhas que mudaram, pela coluna `atualizado_em`, que o serviço de pagamentos atualiza a cada gravação:
+
+```sql
+WHERE atualizado_em >= <início do dia anterior> AND atualizado_em < <fim do dia>
+```
+
+A janela começa **um dia antes** do dia processado. Essa **margem** (*lookback*) pega linhas gravadas com a data de ontem que só ficaram visíveis depois da extração de ontem (uma transação longa, uma réplica atrasada). Como cada pagamento pode então chegar duas vezes, o job faz um **upsert**: junta o delta com o que já existe nas partições afetadas e fica com a versão mais recente de cada `id_pagamento`. As partições são pelo **dia do processamento** do pagamento:
+
+```sh
+# 13.c.1
+cat > ~/project/jobs/pagamentos_delta.py <<'EOF'
+"""Delta diário de pagamentos (por atualizado_em, com 1 dia de margem). Uso: spark-submit pagamentos_delta.py AAAA-MM-DD"""
+import os
+import sys
+
+from pyspark.sql import SparkSession, Window, functions as F
+
+dia = sys.argv[1]
+DATALAKE = "/home/barbosa/project/datalake"
+DESTINO = f"{DATALAKE}/curated/pagamentos"
+
+spark = (SparkSession.builder
+         .appName(f"pagamentos_delta_{dia}")
+         .config("spark.sql.session.timeZone", "UTC")
+         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("WARN")
+
+# Janela em UTC (como no banco): [inicio do dia anterior, fim do dia) no horario de Sao Paulo.
+# O dia anterior e a margem: pega o que foi gravado com data de ontem depois da extracao de ontem.
+ini, fim = spark.sql(f"""SELECT to_utc_timestamp(date_sub(DATE'{dia}', 1), 'America/Sao_Paulo'),
+                                to_utc_timestamp(date_add(DATE'{dia}', 1), 'America/Sao_Paulo')""").first()
+consulta = (f"(SELECT * FROM pagamentos.pagamentos "
+            f"WHERE atualizado_em >= '{ini}' AND atualizado_em < '{fim}') AS delta")
+
+delta = (spark.read.format("jdbc")
+         .option("url", os.environ["MYSQL_URL"])
+         .option("user", os.environ["MYSQL_USER"])
+         .option("password", os.environ["MYSQL_PASSWORD"])
+         .option("dbtable", consulta)
+         .load()
+         .withColumn("dia_processamento",
+                     F.date_format(F.from_utc_timestamp("processado_em", "America/Sao_Paulo"), "yyyy-MM-dd")))
+
+dias = sorted(r[0] for r in delta.select("dia_processamento").distinct().collect())
+linhas = delta.count()
+
+# Upsert por id_pagamento nas particoes tocadas: le o que ja existe, junta com o delta e fica
+# com a versao mais recente de cada pagamento (o delta reextrai a margem: nada pode duplicar)
+try:
+    existentes = spark.read.parquet(DESTINO).where(F.col("dia_processamento").isin(dias))
+    todos = existentes.unionByName(delta)
+except Exception:                     # primeira carga: o destino ainda nao existe
+    todos = delta
+mais_recente = Window.partitionBy("id_pagamento").orderBy(F.desc("atualizado_em"))
+pagamentos = (todos.withColumn("_n", F.row_number().over(mais_recente))
+              .where("_n = 1").drop("_n")
+              .localCheckpoint())     # materializa antes de sobrescrever as particoes lidas
+
+(pagamentos.repartition("dia_processamento")
+ .write.mode("overwrite")
+ .partitionBy("dia_processamento")
+ .parquet(DESTINO))
+
+do_dia = spark.read.parquet(DESTINO).where(F.col("dia_processamento") == dia)
+recusados = do_dia.where(~F.col("status") & ~F.col("fraude"))
+print(f"[pagamentos_delta] {dia}: {linhas} linhas na janela [{ini}, {fim}) UTC, particoes {', '.join(dias)}")
+print(f"[pagamentos_delta] {dia}: {do_dia.count()} pagamentos processados no dia, "
+      f"{recusados.count()} recusados legitimos")
+spark.stop()
+EOF
+
+```
+
+O DAG é como o dos clientes, às 03:00:
+
+```sh
+# 13.c.2
+cat > ~/project/dags/ingestao_pagamentos.py <<'EOF'
+"""Delta diario de pagamentos, as 03:00 de Sao Paulo: o que mudou no dia anterior (com 1 dia de margem)."""
+from datetime import datetime
+
+from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
+from airflow.sdk import Asset, CronPartitionTimetable, dag, task
+
+PAGAMENTOS = Asset("fontes.pagamentos")
+MYSQL = {
+    "MYSQL_URL": "jdbc:mysql://{{ conn.mysql_fontes.host }}:{{ conn.mysql_fontes.port }}/?connectionTimeZone=UTC",
+    "MYSQL_USER": "{{ conn.mysql_fontes.login }}",
+    "MYSQL_PASSWORD": "{{ conn.mysql_fontes.password }}",
+}
+
+
+@dag(
+    schedule=CronPartitionTimetable("0 3 * * *", timezone="America/Sao_Paulo", run_offset=-1, key_format="%Y-%m-%d"),
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["fontes"],
+)
+def ingestao_pagamentos():
+
+    extrair = SparkSubmitOperator(
+        task_id="extrair",
+        conn_id="spark_default",
+        application="/home/barbosa/project/jobs/pagamentos_delta.py",
+        application_args=["{{ dag_run.partition_key }}"],
+        env_vars=MYSQL,
+        name="pagamentos_delta",
+        pool="spark",
+    )
+
+    @task(outlets=[PAGAMENTOS])
+    def publicar(dag_run=None, outlet_events=None):
+        outlet_events[PAGAMENTOS].add_partitions(dag_run.partition_key)
+        print(f"Asset fontes.pagamentos: particao {dag_run.partition_key}")
+
+    extrair >> publicar()
+
+
+ingestao_pagamentos()
+EOF
+
+```
+
+### 13.d. CDC: os pedidos
+
+Um pedido muda de estado: nasce `CRIADO` e vira `APROVADO` ou `RECUSADO` quando o pagamento é processado. Para não perder nenhuma mudança (nem as deleções, que um delta por `atualizado_em` não vê), a loja usa **CDC**: o **Debezium** lê o *binlog* do MySQL, o log em que o banco registra cada alteração, e publica cada INSERT e UPDATE como um evento no Kafka. O Kafka Connect, que roda o Debezium, recebe a configuração do conector pela API REST.
+
+![CDC dos pedidos: o MySQL registra cada alteração no binlog; o Debezium, no Kafka Connect, publica eventos r, c e u no tópico cdc.loja.pedidos; o DAG cdc_pedidos lê o tópico a cada 10 minutos com Spark availableNow e grava a bronze; o DAG pedidos_estado espera a marca d'água passar da meia-noite e consolida o estado de cada pedido no fechamento do dia](diagramas/09-cdc-pedidos.svg)
+
+Registre o conector:
+
+```sh
+# 13.d.1
+cat > ~/project/pedidos-cdc.json <<'EOF'
+{
+  "name": "pedidos-cdc",
+  "config": {
+    "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+    "tasks.max": "1",
+    "database.hostname": "localhost",
+    "database.port": "3306",
+    "database.user": "debezium",
+    "database.password": "debezium",
+    "database.server.id": "5400",
+    "topic.prefix": "cdc",
+    "database.include.list": "loja",
+    "table.include.list": "loja.pedidos",
+    "schema.history.internal.kafka.bootstrap.servers": "localhost:9092",
+    "schema.history.internal.kafka.topic": "cdc.schema-history",
+    "snapshot.mode": "initial",
+    "decimal.handling.mode": "string",
+    "time.precision.mode": "connect",
+    "heartbeat.interval.ms": "10000"
+  }
+}
+EOF
+curl -sS -X POST -H "Content-Type: application/json" http://fontes:8083/connectors -d @$HOME/project/pedidos-cdc.json | jq -r '.name'
+sleep 30
+curl -sS http://fontes:8083/connectors/pedidos-cdc/status | jq -c '{conector: .connector.state, tasks: [.tasks[].state]}'
+
+```
+
+Output esperado:
+```
+pedidos-cdc
+{"conector":"RUNNING","tasks":["RUNNING"]}
+```
+
+O `database.hostname` é `localhost` porque quem conecta no MySQL é o Kafka Connect, que roda na própria instância de fontes. Com `snapshot.mode=initial`, o conector primeiro publica o **estado atual** de todos os pedidos (eventos `op=r`, de *read*) e depois passa a publicar cada alteração (`op=c` para INSERT, `op=u` para UPDATE). O primeiro evento do tópico, lido com o `kcat`:
+
+```sh
+# 13.d.2
+kcat -b fontes:9092 -t cdc.loja.pedidos -C -o beginning -c 1 -e -q | jq -c '{op, ts_ms, after: (.after | {id_pedido, status, criado_em, atualizado_em})}'
+kcat -b fontes:9092 -t cdc.loja.pedidos -C -o -1 -c 1 -e -q | jq -c '{op, ts_ms, before: .before.status, after: .after.status}'
+
+```
+
+Output esperado:
+```
+{"op":"r","ts_ms":1795999953695,"after":{"id_pedido":"000388ed-1068-4853-8c10-5c93b7b5602e","status":"APROVADO","criado_em":1795557549362,"atualizado_em":1795557654453}}
+{"op":"c","ts_ms":1795999979990,"before":null,"after":"CRIADO"}
+```
+
+Repare em dois relógios. O `criado_em` e o `atualizado_em` (em milissegundos desde 1970) são a **hora do evento**: quando o pedido mudou. O `ts_ms` é a **hora da captura**: quando o Debezium leu a alteração. No snapshot, a captura é de agora, mas o pedido é de dias atrás. A segunda linha é um evento ao vivo (o seu será outro, mas com `op` igual a `c` ou `u`).
+
+**Quem lê o tópico não é o Airflow.** O Airflow não processa fluxos de eventos: ele agenda trabalho. O job Spark abaixo usa o **Structured Streaming** com `trigger(availableNow=True)`: lê tudo o que chegou ao tópico desde a última leitura (o *checkpoint* guarda o *offset*, a posição no tópico), grava na camada **bronze** e termina. O Airflow o executa a cada 10 minutos: é um **micro-lote**. No fim, o job grava a **marca d'água**: o maior `atualizado_em` já gravado na bronze.
+
+```sh
+# 13.d.3
+cat > ~/project/jobs/pedidos_cdc.py <<'EOF'
+"""Le os eventos novos do topico de CDC dos pedidos e grava na camada bronze. Uso: spark-submit pedidos_cdc.py"""
+import json
+import os
+
+from pyspark.sql import SparkSession, functions as F, types as T
+
+DATALAKE = "/home/barbosa/project/datalake"
+BRONZE = f"{DATALAKE}/bronze/pedidos_cdc"
+
+spark = (SparkSession.builder
+         .appName("pedidos_cdc")
+         .config("spark.sql.session.timeZone", "UTC")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("WARN")
+
+# Schema explicito do envelope do Debezium (sem inferencia)
+pedido = T.StructType([
+    T.StructField("id_pedido", T.StringType()),
+    T.StructField("id_cliente", T.IntegerType()),
+    T.StructField("produto", T.StringType()),
+    T.StructField("valor_unitario", T.StringType()),     # DECIMAL chega como texto (decimal.handling.mode=string)
+    T.StructField("quantidade", T.IntegerType()),
+    T.StructField("uf", T.StringType()),
+    T.StructField("status", T.StringType()),
+    T.StructField("criado_em", T.LongType()),            # DATETIME chega em milissegundos
+    T.StructField("atualizado_em", T.LongType()),
+])
+envelope = T.StructType([
+    T.StructField("op", T.StringType()),                 # r = snapshot, c = insert, u = update, d = delete
+    T.StructField("ts_ms", T.LongType()),                # hora da captura pelo Debezium
+    T.StructField("before", pedido),
+    T.StructField("after", pedido),
+    T.StructField("source", T.StructType([T.StructField("snapshot", T.StringType())])),
+])
+
+
+def ms(coluna):
+    return F.timestamp_millis(coluna)
+
+
+eventos = (spark.readStream.format("kafka")
+           .option("kafka.bootstrap.servers", os.environ["KAFKA_BOOTSTRAP"])
+           .option("subscribe", "cdc.loja.pedidos")
+           .option("startingOffsets", "earliest")
+           .load()
+           .where(F.col("value").isNotNull())            # tombstones depois de um delete
+           .select(F.from_json(F.col("value").cast("string"), envelope).alias("e"), "partition", "offset")
+           .select(F.col("e.op").alias("op"),
+                   ms("e.ts_ms").alias("capturado_em"),
+                   F.col("e.before.status").alias("status_antes"),
+                   "e.after.id_pedido", "e.after.id_cliente", "e.after.produto",
+                   F.col("e.after.valor_unitario").cast("decimal(10,2)").alias("valor_unitario"),
+                   "e.after.quantidade", "e.after.uf", "e.after.status",
+                   ms("e.after.criado_em").alias("criado_em"),
+                   ms("e.after.atualizado_em").alias("atualizado_em"),
+                   "partition", "offset")
+           .withColumn("dt_captura",
+                       F.date_format(F.from_utc_timestamp("capturado_em", "America/Sao_Paulo"), "yyyy-MM-dd")))
+
+# availableNow: processa tudo o que ha no topico desde o ultimo checkpoint e termina
+consulta = (eventos.writeStream
+            .format("parquet")
+            .option("path", BRONZE)
+            .option("checkpointLocation", f"{DATALAKE}/_checkpoints/pedidos_cdc")
+            .partitionBy("dt_captura")
+            .trigger(availableNow=True)
+            .start())
+consulta.awaitTermination()
+novos = sum(p["numInputRows"] for p in consulta.recentProgress)
+
+# Marca d'agua: o maior atualizado_em (hora do evento) ja gravado na bronze
+bronze = spark.read.parquet(BRONZE)
+marca, captura = bronze.agg(F.max("atualizado_em"), F.max("capturado_em")).first()
+with open(f"{BRONZE}/_marca_dagua.json", "w") as f:
+    json.dump({"atualizado_em": marca.isoformat(), "capturado_em": captura.isoformat()}, f)
+print(f"[pedidos_cdc] {novos} eventos novos; bronze com {bronze.count()} eventos; "
+      f"marca d'agua (hora do evento) {marca.isoformat()} UTC")
+spark.stop()
+EOF
+
+```
+
+A bronze guarda **eventos**, não pedidos: o mesmo pedido aparece várias vezes. O relatório precisa do **estado de cada pedido no fechamento do dia**: para cada pedido, o último evento com hora do evento até a meia-noite:
+
+```sh
+# 13.d.4
+cat > ~/project/jobs/pedidos_estado.py <<'EOF'
+"""Estado de cada pedido no fechamento do dia, a partir dos eventos de CDC. Uso: spark-submit pedidos_estado.py AAAA-MM-DD"""
+import sys
+
+from pyspark.sql import SparkSession, Window, functions as F
+
+dia = sys.argv[1]
+DATALAKE = "/home/barbosa/project/datalake"
+
+spark = (SparkSession.builder
+         .appName(f"pedidos_estado_{dia}")
+         .config("spark.sql.session.timeZone", "UTC")
+         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("WARN")
+
+fim_do_dia = F.to_utc_timestamp(F.date_add(F.lit(dia).cast("date"), 1), "America/Sao_Paulo")
+
+# Ultimo evento de cada pedido com hora do evento ate o fim do dia (o que veio depois e de outro dia)
+ultimo = Window.partitionBy("id_pedido").orderBy(F.desc("atualizado_em"), F.desc("offset"))
+estado = (spark.read.parquet(f"{DATALAKE}/bronze/pedidos_cdc")
+          .where((F.col("op") != "d") & (F.col("atualizado_em") < fim_do_dia))
+          .withColumn("_n", F.row_number().over(ultimo))
+          .where("_n = 1")
+          .select("id_pedido", "id_cliente", "produto", "valor_unitario", "quantidade", "uf", "status",
+                  "criado_em", "atualizado_em")
+          .withColumn("dt", F.lit(dia)))
+
+(estado.coalesce(1)
+ .write.mode("overwrite")
+ .partitionBy("dt")
+ .parquet(f"{DATALAKE}/curated/pedidos_estado"))
+
+salvo = spark.read.parquet(f"{DATALAKE}/curated/pedidos_estado").where(F.col("dt") == dia)
+por_status = ", ".join(f"{r['status']} {r['count']}" for r in salvo.groupBy("status").count().orderBy("status").collect())
+print(f"[pedidos_estado] {dia}: {salvo.count()} pedidos no fechamento do dia ({por_status})")
+spark.stop()
+EOF
+
+```
+
+**Quando o dia está fechado?** Num arquivo, "chegou" é sim ou não. Num fluxo de eventos, sempre pode chegar mais um. A regra usada aqui: o dia D-1 está fechado quando a marca d'água passa da meia-noite **mais uma tolerância** de 15 minutos para eventos atrasados. Um sensor espera essa condição. Os dois DAGs ficam no mesmo arquivo:
+
+```sh
+# 13.d.5
+cat > ~/project/dags/cdc_pedidos.py <<'EOF'
+"""Pedidos por CDC: micro-lotes do Kafka para a bronze e, uma vez por dia, o estado no fechamento do dia."""
+import json
+from datetime import datetime, timedelta
+
+import pendulum
+
+from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
+from airflow.sdk import Asset, CronPartitionTimetable, CronTriggerTimetable, PokeReturnValue, dag, task
+
+PEDIDOS = Asset("fontes.pedidos")
+MARCA_DAGUA = "/home/barbosa/project/datalake/bronze/pedidos_cdc/_marca_dagua.json"
+TOLERANCIA = timedelta(minutes=15)    # espera por eventos atrasados depois da meia-noite
+
+
+@dag(
+    schedule=CronTriggerTimetable("*/10 * * * *", timezone="UTC"),   # um micro-lote a cada 10 minutos
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=1,
+    tags=["fontes"],
+)
+def cdc_pedidos():
+    SparkSubmitOperator(
+        task_id="ler_topico",
+        conn_id="spark_default",
+        application="/home/barbosa/project/jobs/pedidos_cdc.py",
+        env_vars={"KAFKA_BOOTSTRAP": "{{ conn.kafka_fontes.host }}:{{ conn.kafka_fontes.port }}"},
+        name="pedidos_cdc",
+        pool="spark",
+    )
+
+
+@dag(
+    schedule=CronPartitionTimetable("0 0 * * *", timezone="America/Sao_Paulo", run_offset=-1, key_format="%Y-%m-%d"),
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["fontes"],
+)
+def pedidos_estado():
+
+    @task.sensor(poke_interval=30, timeout=3600, mode="reschedule")
+    def esperar_marca_dagua(dag_run=None):
+        # O dia so fecha quando a bronze ja tem eventos de depois da meia-noite (+ tolerancia)
+        fim = pendulum.parse(dag_run.partition_key, tz="America/Sao_Paulo").add(days=1)
+        try:
+            with open(MARCA_DAGUA) as f:
+                marca = pendulum.parse(json.load(f)["atualizado_em"], tz="UTC")
+        except FileNotFoundError:
+            print("A bronze ainda nao tem eventos")
+            return PokeReturnValue(is_done=False)
+        print(f"marca d'agua {marca.in_tz('America/Sao_Paulo')} / precisa de {fim + TOLERANCIA}")
+        return PokeReturnValue(is_done=marca >= fim + TOLERANCIA, xcom_value=marca.isoformat())
+
+    consolidar = SparkSubmitOperator(
+        task_id="consolidar",
+        conn_id="spark_default",
+        application="/home/barbosa/project/jobs/pedidos_estado.py",
+        application_args=["{{ dag_run.partition_key }}"],
+        name="pedidos_estado",
+        pool="spark",
+    )
+
+    @task(outlets=[PEDIDOS])
+    def publicar(dag_run=None, outlet_events=None):
+        outlet_events[PEDIDOS].add_partitions(dag_run.partition_key)
+        print(f"Asset fontes.pedidos: particao {dag_run.partition_key}")
+
+    esperar_marca_dagua() >> consolidar >> publicar()
+
+
+cdc_pedidos()
+pedidos_estado()
+EOF
+
+```
+
+| Trecho | Função |
+|---|---|
+| `CronTriggerTimetable("*/10 * * * *")` e `max_active_runs=1` | Um micro-lote a cada 10 minutos, nunca dois ao mesmo tempo (os dois disputariam o mesmo checkpoint) |
+| `@task.sensor(..., mode="reschedule")` | Um sensor escrito como função: devolve `PokeReturnValue(is_done=...)`. Em `reschedule`, entre uma verificação e outra a task **libera o slot** e fica no estado `up_for_reschedule`; o **scheduler** a reagenda. Diferente do `deferrable` da seção 9, não precisa do Triggerer |
+| `TOLERANCIA` | Quanto esperar por eventos atrasados depois da meia-noite. Maior = relatório mais completo e mais tarde |
+
+## 14. O relatório D-1
+
+### 14.a. O DAG `relatorio_recusados`
+
+O job junta as três fontes do dia: os pagamentos recusados legítimos processados no dia, o estado dos pedidos no fechamento e o snapshot dos clientes. Um pedido que, até a meia-noite, foi pago por outra tentativa não é mais venda a recuperar e sai do relatório:
+
+```sh
+# 14.a.1
+cat > ~/project/jobs/recusados_d1.py <<'EOF'
+"""Relatorio de pagamentos recusados legitimos de um dia. Uso: spark-submit recusados_d1.py AAAA-MM-DD"""
+import sys
+
+from pyspark.sql import SparkSession, functions as F
+
+dia = sys.argv[1]
+DATALAKE = "/home/barbosa/project/datalake"
+
+spark = (SparkSession.builder
+         .appName(f"recusados_d1_{dia}")
+         .config("spark.sql.session.timeZone", "UTC")
+         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("WARN")
+
+pagamentos = (spark.read.parquet(f"{DATALAKE}/curated/pagamentos")
+              .where((F.col("dia_processamento") == dia) & ~F.col("status") & ~F.col("fraude")))
+pedidos = spark.read.parquet(f"{DATALAKE}/curated/pedidos_estado").where(F.col("dt") == dia)
+clientes = spark.read.parquet(f"{DATALAKE}/raw/clientes").where(F.col("dt") == dia)
+
+relatorio = (pagamentos.alias("g")
+             .join(pedidos.alias("p"), "id_pedido")
+             .join(clientes.alias("c"), F.col("p.id_cliente") == F.col("c.id"), "left")
+             # pedido pago por outra tentativa ate o fim do dia nao e mais venda a recuperar
+             .where(F.col("p.status") != "APROVADO")
+             .select(F.lit(dia).cast("date").alias("dia"),
+                     "id_pedido",
+                     F.col("p.uf").alias("uf"),
+                     F.col("g.forma_pagamento").alias("forma_pagamento"),
+                     (F.col("p.valor_unitario") * F.col("p.quantidade")).cast("decimal(12,2)").alias("valor_total"),
+                     F.from_utc_timestamp("p.criado_em", "America/Sao_Paulo").alias("data_pedido"),
+                     F.col("c.nome").alias("nome"),
+                     F.col("c.email").alias("email")))
+
+(relatorio.withColumn("dt", F.lit(dia)).coalesce(1)
+ .write.mode("overwrite")
+ .partitionBy("dt")
+ .parquet(f"{DATALAKE}/curated/recusados_d1"))
+
+salvo = spark.read.parquet(f"{DATALAKE}/curated/recusados_d1").where(F.col("dt") == dia)
+salvo.groupBy("forma_pagamento").agg(F.count("*").alias("pedidos"), F.sum("valor_total").alias("valor")) \
+     .orderBy(F.desc("valor")).show()
+total = salvo.agg(F.count("*"), F.sum("valor_total")).first()
+print(f"[recusados_d1] {dia}: {total[0]} pedidos a recuperar, R$ {total[1]}")
+spark.stop()
+EOF
+
+```
+
+O DAG não tem horário. Ele roda quando as **três** fontes publicarem a **mesma partição**:
+
+```sh
+# 14.a.2
+cat > ~/project/dags/relatorio_recusados.py <<'EOF'
+"""Relatorio D-1 de pagamentos recusados legitimos: roda quando as tres fontes entregaram o mesmo dia."""
+import csv
+import os
+
+import pyarrow.parquet as pq
+
+from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
+from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.sdk import Asset, PartitionedAssetTimetable, dag, task
+from datetime import datetime
+
+CLIENTES = Asset("fontes.clientes")
+PAGAMENTOS = Asset("fontes.pagamentos")
+PEDIDOS = Asset("fontes.pedidos")
+DATALAKE = "/home/barbosa/project/datalake"
+RELATORIOS = "/home/barbosa/project/relatorios"
+
+
+@dag(
+    # dispara quando as TRES fontes publicaram a MESMA particao (o mesmo dia)
+    schedule=PartitionedAssetTimetable(assets=CLIENTES & PAGAMENTOS & PEDIDOS),
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["fontes"],
+)
+def relatorio_recusados():
+
+    gerar = SparkSubmitOperator(
+        task_id="gerar",
+        conn_id="spark_default",
+        application="/home/barbosa/project/jobs/recusados_d1.py",
+        application_args=["{{ dag_run.partition_key }}"],
+        name="recusados_d1",
+        pool="spark",
+    )
+
+    @task
+    def publicar(dag_run=None):
+        dia = dag_run.partition_key
+        linhas = pq.read_table(f"{DATALAKE}/curated/recusados_d1/dt={dia}").to_pylist()
+        hook = PostgresHook(postgres_conn_id="postgres_ecommerce")
+        with hook.get_conn() as conn, conn.cursor() as cur:     # DELETE + INSERT: idempotente e atomico
+            cur.execute("DELETE FROM recusados_d1 WHERE dia = %s", (dia,))
+            cur.executemany(
+                "INSERT INTO recusados_d1 (dia, id_pedido, uf, forma_pagamento, valor_total, data_pedido, nome, email) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                [(dia, l["id_pedido"], l["uf"], l["forma_pagamento"], l["valor_total"], l["data_pedido"],
+                  l["nome"], l["email"]) for l in linhas])
+        os.makedirs(RELATORIOS, exist_ok=True)
+        with open(f"{RELATORIOS}/recusados-{dia}.csv", "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id_pedido", "uf", "forma_pagamento", "valor_total", "data_pedido", "nome", "email"])
+            for l in sorted(linhas, key=lambda l: l["data_pedido"]):
+                w.writerow([l["id_pedido"], l["uf"], l["forma_pagamento"], l["valor_total"],
+                            l["data_pedido"].isoformat(timespec="seconds"), l["nome"], l["email"]])
+        total = sum(l["valor_total"] for l in linhas)
+        print(f"{dia}: {len(linhas)} pedidos a recuperar, R$ {total}; relatorio em {RELATORIOS}/recusados-{dia}.csv")
+
+    gerar >> publicar()
+
+
+relatorio_recusados()
+EOF
+
+```
+
+Com `schedule=[A, B, C]` ou `A & B & C` (seção 10), o DAG rodaria quando cada Asset tivesse sido atualizado ao menos uma vez desde a última execução, **qualquer que fosse o dia**: os pagamentos de hoje e os pedidos de ontem satisfariam a condição. O `PartitionedAssetTimetable` casa as partições: só dispara quando as três fontes entregaram o **mesmo** dia, e a execução recebe esse dia em `dag_run.partition_key`.
+
+![Linha do tempo do D-1: os clientes ficam prontos à 01:00, os pagamentos às 03:00 e os pedidos quando a marca d'água do CDC passa da meia-noite mais a tolerância; o relatório só dispara quando a terceira fonte publica a partição do mesmo dia; um evento de pagamentos de outro dia não dispara nada](diagramas/10-particoes-d1.svg)
+
+### 14.b. As fontes chegam em momentos diferentes
+
+Em produção, cada fonte fica pronta na sua hora. Aqui, você controla a ordem despausando um DAG de cada vez. Comece pelo relatório e pelo estado dos pedidos, **antes** de ler o tópico pela primeira vez:
+
+```sh
+# 14.b.1
+for d in ingestao_clientes ingestao_pagamentos cdc_pedidos pedidos_estado relatorio_recusados; do aguardar-dag $d >/dev/null; done
+airflow dags unpause relatorio_recusados >/dev/null
+airflow dags unpause pedidos_estado >/dev/null
+sleep 45
+airflow dags list-runs pedidos_estado -o json | jq -r '.[] | .run_id'
+RUN_ID=$(airflow dags list-runs pedidos_estado -o json | jq -r '.[0].run_id')
+airflow tasks states-for-dag-run pedidos_estado "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"' | sort
+
+```
+
+Output esperado:
+```
+scheduled__2026-11-29T03:00:00+00:00__2026-11-28__AVuVybZX
+consolidar: sem estado
+esperar_marca_dagua: up_for_reschedule
+publicar: sem estado
+```
+
+Ao despausar, o Airflow criou a execução mais recente, a da partição de **ontem** (o fim do `run_id`). Como `catchup=False`, não criou as dos dias anteriores. O sensor está em `up_for_reschedule`: a bronze ainda não existe, e nenhum dia está fechado.
+
+Agora, a 01:00 chega para o CRM:
+
+```sh
+# 14.b.2
+airflow dags unpause ingestao_clientes >/dev/null
+sleep 10
+aguardar-dag ingestao_clientes >/dev/null
+RUN_ID=$(airflow dags list-runs ingestao_clientes -o json | jq -r '.[0].run_id')
+grep -h 'clientes_full\]' $AIRFLOW_HOME/logs/dag_id=ingestao_clientes/run_id=$RUN_ID/task_id=extrair/attempt=1.log | jq -r '.event'
+airflow dags list-runs relatorio_recusados -o json | jq -r 'length'
+
+```
+
+Output esperado:
+```
+[clientes_full] 2026-11-28: 15168 clientes no snapshot (17 cadastrados e 21 alterados depois do fim do dia)
+0
+```
+
+O snapshot "de ontem" já tem clientes cadastrados e alterados **hoje**: a carga full traz o estado da tabela na hora da extração, não no fim do dia. Os seus números variam com a hora. O relatório ainda não rodou (`0` execuções). Em **Assets**, na UI, clique em `fontes.clientes`: a página mostra o evento com a partição de ontem.
+
+Às 03:00, os pagamentos:
+
+```sh
+# 14.b.3
+airflow dags unpause ingestao_pagamentos >/dev/null
+sleep 10
+aguardar-dag ingestao_pagamentos >/dev/null
+RUN_ID=$(airflow dags list-runs ingestao_pagamentos -o json | jq -r '.[0].run_id')
+grep -h 'pagamentos_delta\]' $AIRFLOW_HOME/logs/dag_id=ingestao_pagamentos/run_id=$RUN_ID/task_id=extrair/attempt=1.log | jq -r '.event'
+airflow dags list-runs relatorio_recusados -o json | jq -r 'length'
+
+```
+
+Output esperado:
+```
+[pagamentos_delta] 2026-11-28: 3845 linhas na janela [2026-11-27 03:00:00, 2026-11-29 03:00:00) UTC, particoes 2026-11-27, 2026-11-28
+[pagamentos_delta] 2026-11-28: 1926 pagamentos processados no dia, 91 recusados legitimos
+0
+```
+
+A janela de 48 horas tocou duas partições (anteontem e ontem). No dia processado, os mesmos 1926 pagamentos e 91 recusados legítimos do `gerador status`. Duas fontes prontas; o relatório continua esperando os pedidos.
+
+Por fim, o CDC:
+
+```sh
+# 14.b.4
+airflow dags unpause cdc_pedidos >/dev/null
+sleep 15
+aguardar-dag cdc_pedidos >/dev/null
+RUN_ID=$(airflow dags list-runs cdc_pedidos -o json | jq -r '.[0].run_id')
+grep -h 'pedidos_cdc\]' $AIRFLOW_HOME/logs/dag_id=cdc_pedidos/run_id=$RUN_ID/task_id=ler_topico/attempt=1.log | jq -r '.event'
+sleep 45
+aguardar-dag pedidos_estado >/dev/null
+RUN_ID=$(airflow dags list-runs pedidos_estado -o json | jq -r '.[0].run_id')
+grep -h 'pedidos_estado\]' $AIRFLOW_HOME/logs/dag_id=pedidos_estado/run_id=$RUN_ID/task_id=consolidar/attempt=1.log | jq -r '.event'
+sleep 20
+aguardar-dag relatorio_recusados
+
+```
+
+Output esperado:
+```
+[pedidos_cdc] 15482 eventos novos; bronze com 15482 eventos; marca d'agua (hora do evento) 2026-11-30T00:55:17.595000 UTC
+[pedidos_estado] 2026-11-28: 13637 pedidos no fechamento do dia (APROVADO 11631, CRIADO 150, RECUSADO 1856)
+[aguardar-dag] DAG relatorio_recusados registrado.
+[aguardar-dag] Execucoes de relatorio_recusados:
+  asset_triggered__2026-11-30T00:55:49.172145+00:00_9ddxH5dS  success
+```
+
+O primeiro micro-lote leu o tópico inteiro (o snapshot e os eventos ao vivo). A marca d'água passou da meia-noite de ontem, o sensor liberou a consolidação, e a publicação da partição de pedidos completou o trio: o `relatorio_recusados` **disparou sozinho**, com o `run_id` `asset_triggered__...`. O resultado:
+
+```sh
+# 14.b.5
+RUN_ID=$(airflow dags list-runs relatorio_recusados -o json | jq -r '.[0].run_id')
+jq -r 'select(.logger == "task.stdout") | .event' $AIRFLOW_HOME/logs/dag_id=relatorio_recusados/run_id=$RUN_ID/task_id=publicar/attempt=1.log
+psql -d ecommerce -c "SELECT forma_pagamento, COUNT(*) AS pedidos, SUM(valor_total) AS valor FROM recusados_d1 GROUP BY forma_pagamento ORDER BY valor DESC;"
+
+```
+
+Output esperado:
+```
+2026-11-28: 91 pedidos a recuperar, R$ 103750.00; relatorio em /home/barbosa/project/relatorios/recusados-2026-11-28.csv
+ forma_pagamento | pedidos |  valor
+-----------------+---------+----------
+ CARTAO_CREDITO  |      62 | 73160.00
+ PIX             |      26 | 25590.00
+ BOLETO          |       3 |  5000.00
+(3 rows)
+```
+
+91 pedidos a recuperar, R$ 103.750,00. O relatório para o time comercial fica em `~/project/relatorios/recusados-<dia>.csv`: abra-o na IDE.
+
+Na UI, abra o menu **Assets** e clique em `fontes.pedidos`. O grafo mostra as três fontes ligadas ao `relatorio_recusados` por um nó **E** (as três precisam chegar). À direita, o evento publicado pelo `pedidos_estado`, com a **Chave de partição** e o link para a execução do relatório que ele acionou:
+
+![Página do Asset fontes.pedidos: à esquerda, o grafo com pedidos_estado, ingestao_pagamentos e ingestao_clientes produzindo fontes.pedidos, fontes.pagamentos e fontes.clientes, que se juntam num nó E antes do relatorio_recusados; à direita, um Evento de Asset com fonte pedidos_estado, a execução acionada do relatorio_recusados e a chave de partição 2026-11-28](images/airflow-12-asset-particionado.png)
+
+## 15. Quando os dados não chegam na hora
+
+Até aqui, tudo chegou a tempo. O gerador tem **cenários** que reproduzem os atrasos mais comuns. Cada um age sobre o dia anterior, mostra o que gravou e só é aplicado uma vez:
+
+```sh
+# 15.1
+gerador cenario --listar
+
+```
+
+Output esperado:
+```
+pagamento-atrasado   Pagamento de um boleto gravado com a hora de 23:58 do dia (processado_em e atualizado_em), mas que só aparece no banco agora: a extração do dia já passou.
+segunda-tentativa    Pedido com pagamento recusado no dia ganha uma segunda tentativa aprovada agora (evento CDC u: RECUSADO -> APROVADO).
+pedido-tardio        Pedido criado no dia às 23:59:30, com pagamento recusado às 23:59:40, que só chega agora ao banco (e ao Kafka).
+cliente-alterado     Muda agora o e-mail do cliente do último pagamento recusado legítimo do dia (antes das 23:00, para não coincidir com os outros cenários).
+```
+
+### 15.a. Um pagamento atrasado
+
+```sh
+# 15.a.1
+gerador cenario pagamento-atrasado
+
+```
+
+Output esperado:
+```
+[cenario pagamento-atrasado] dia 2026-11-28
+  pedido        772e18b3-a91d-48b7-af2c-a178d94ce9c1  (criado_em 2026-11-28T00:18:20-03:00, UF RJ, R$ 300.00)
+  pagamento     BOLETO R$ 285.00 recusado (fraude=false)
+  processado_em 2026-11-28T23:58:00-03:00 e atualizado_em 2026-11-28T23:58:00-03:00
+  visivel no banco so agora: 2026-11-29T21:56:55-03:00
+```
+
+O pagamento tem `atualizado_em` de ontem, 23:58, mas só ficou visível agora: a extração de ontem já não o viu. Em produção, a extração de **hoje** o pegaria sozinha, graças à margem de um dia. Aqui, reprocesse a partição de ontem. Como as execuções particionadas não têm *logical date*, o `clear` é **pela partição**:
+
+```sh
+# 15.a.2
+DIA=$(TZ=America/Sao_Paulo date -d yesterday +%F)
+airflow dags clear ingestao_pagamentos --partition-key $DIA -y >/dev/null 2>&1
+sleep 10
+aguardar-dag ingestao_pagamentos >/dev/null
+RUN_ID=$(airflow dags list-runs ingestao_pagamentos -o json | jq -r '.[0].run_id')
+grep -h 'pagamentos_delta\]' $AIRFLOW_HOME/logs/dag_id=ingestao_pagamentos/run_id=$RUN_ID/task_id=extrair/attempt=2.log | jq -r '.event' | tail -1
+sleep 15
+airflow dags list-runs relatorio_recusados -o json | jq -r 'length'
+
+```
+
+Output esperado:
+```
+[pagamentos_delta] 2026-11-28: 1927 pagamentos processados no dia, 92 recusados legitimos
+1
+```
+
+A partição de pagamentos agora tem 92 recusados legítimos, e a `ingestao_pagamentos` publicou de novo a partição. Mas o relatório **não rodou de novo** (continua com 1 execução): o `PartitionedAssetTimetable` espera as **três** fontes publicarem a partição. Um evento de uma fonte só **fica pendente**, à espera das outras duas. Reprocessar o relatório é uma decisão sua:
+
+```sh
+# 15.a.3
+airflow dags clear relatorio_recusados --partition-key $DIA -y >/dev/null 2>&1
+sleep 10
+aguardar-dag relatorio_recusados >/dev/null
+psql -At -d ecommerce -c "SELECT COUNT(*) || ' pedidos, R\$ ' || SUM(valor_total) FROM recusados_d1 WHERE dia = '$DIA';"
+
+```
+
+Output esperado:
+```
+92 pedidos, R$ 104050.00
+```
+
+O boleto atrasado entrou no relatório.
+
+### 15.b. Uma segunda tentativa
+
+```sh
+# 15.b.1
+gerador cenario segunda-tentativa
+
+```
+
+Output esperado:
+```
+[cenario segunda-tentativa] dia 2026-11-28
+  pedido        fc3f4765-4081-4e00-b975-a11d5728b5db  (UF MS, R$ 900.00)
+  tentativa 1   CARTAO_CREDITO R$ 900.00 recusado em 2026-11-28T01:07:10-03:00
+  tentativa 2   PIX R$ 855.00 aprovado em 2026-11-29T21:57:56-03:00 (agora)
+  status        RECUSADO -> APROVADO
+```
+
+O pedido foi recusado ontem e pago **hoje**, por PIX. Ele continua sendo venda a recuperar no relatório de ontem? Leia o tópico (o `cdc_pedidos` roda a cada 10 minutos; o `trigger` adianta o micro-lote) e reconsolide o dia. Rodar o cenário de novo só mostra o que ele já gravou: o bloco usa isso para pegar o id do pedido.
+
+```sh
+# 15.b.2
+PEDIDO=$(gerador cenario segunda-tentativa | awk '$1 == "pedido" {print $2}')
+airflow dags trigger cdc_pedidos >/dev/null 2>&1
+sleep 10
+aguardar-dag cdc_pedidos >/dev/null
+airflow dags clear pedidos_estado --partition-key $DIA -y >/dev/null 2>&1
+sleep 10
+aguardar-dag pedidos_estado >/dev/null
+python3 - <<EOF
+import pyarrow.dataset as ds
+import pyarrow.compute as pc
+filtro = pc.field("id_pedido") == "$PEDIDO"
+bronze = ds.dataset("$HOME/project/datalake/bronze/pedidos_cdc", format="parquet", partitioning="hive")
+for e in sorted(bronze.to_table(filter=filtro, columns=["op", "status_antes", "status", "atualizado_em"]).to_pylist(), key=lambda e: e["atualizado_em"]):
+    print(f"evento {e['op']}: {e['status_antes']} -> {e['status']} em {e['atualizado_em']} UTC")
+estado = ds.dataset("$HOME/project/datalake/curated/pedidos_estado", format="parquet", partitioning="hive")
+print("estado no fechamento de $DIA:", estado.to_table(filter=filtro & (pc.field("dt") == "$DIA"), columns=["status"]).to_pylist()[0]["status"])
+EOF
+
+```
+
+Output esperado:
+```
+evento r: None -> RECUSADO em 2026-11-28 04:07:10.973000 UTC
+evento u: RECUSADO -> APROVADO em 2026-11-30 00:57:56 UTC
+estado no fechamento de 2026-11-28: RECUSADO
+```
+
+A bronze tem os dois eventos: o `r` do snapshot (`RECUSADO`) e o `u` de hoje (`RECUSADO -> APROVADO`). O estado **no fechamento de ontem** continua `RECUSADO`: o evento de hoje é de outro dia. O relatório de ontem fica como está (era uma venda a recuperar naquele dia), e o de hoje não terá o pedido, porque ele foi pago. É por isso que o CDC guarda **todas** as mudanças: com o estado de cada dia, um relatório reprocessado amanhã dá o mesmo resultado que deu hoje.
+
+### 15.c. Um pedido que chega tarde
+
+```sh
+# 15.c.1
+gerador cenario pedido-tardio
+
+```
+
+Output esperado:
+```
+[cenario pedido-tardio] dia 2026-11-28
+  pedido        0a76aeae-3eae-4ee9-a788-afc41f2bd6a7  (cliente 11553, TV, UF SP, R$ 2500.00)
+  criado_em     2026-11-28T23:59:30-03:00
+  pagamento     CARTAO_CREDITO R$ 2500.00 recusado (fraude=false) em 2026-11-28T23:59:40-03:00
+  gravado agora 2026-11-29T21:58:31-03:00: chega ao Kafka com hora de captura de agora
+```
+
+Um pedido de ontem, 23:59:30, que só chegou ao banco agora. Para o CDC, ele é um evento novo (`op=c`) com hora do evento de ontem e hora de captura de hoje: chegou **depois da tolerância**, com o dia de ontem já consolidado. Reprocesse as duas partições de ontem que o pedido afeta, a de pedidos e a de pagamentos:
+
+```sh
+# 15.c.2
+airflow dags trigger cdc_pedidos >/dev/null 2>&1
+sleep 10
+aguardar-dag cdc_pedidos >/dev/null
+airflow dags clear pedidos_estado --partition-key $DIA -y >/dev/null 2>&1
+airflow dags clear ingestao_pagamentos --partition-key $DIA -y >/dev/null 2>&1
+sleep 10
+aguardar-dag pedidos_estado >/dev/null
+aguardar-dag ingestao_pagamentos >/dev/null
+RUN_ID=$(airflow dags list-runs pedidos_estado -o json | jq -r '.[0].run_id')
+grep -h 'pedidos_estado\]' $AIRFLOW_HOME/logs/dag_id=pedidos_estado/run_id=$RUN_ID/task_id=consolidar/attempt=*.log | jq -r '.event' | tail -1
+sleep 15
+airflow dags list-runs relatorio_recusados -o json | jq -r 'length'
+
+```
+
+Output esperado:
+```
+[pedidos_estado] 2026-11-28: 13638 pedidos no fechamento do dia (APROVADO 11631, CRIADO 149, RECUSADO 1858)
+1
+```
+
+Um pedido a mais no fechamento de ontem. As partições de pedidos e de pagamentos foram publicadas de novo, mas falta a de clientes: o relatório continua com 1 execução. Os eventos ficam pendentes.
+
+### 15.d. Um cliente que mudou de e-mail
+
+```sh
+# 15.d.1
+gerador cenario cliente-alterado
+
+```
+
+Output esperado:
+```
+[cenario cliente-alterado] dia 2026-11-28
+  cliente       13460 (Eloah Brito), do pedido 0cd4e0f9-a6da-4fd6-ba0e-ce1674adaa20
+  e-mail        eloah.britomwnfdt@outlook.com -> eloah.britomwnfdt.novo@hotmail.com
+  atualizado_em 2026-11-29T21:59:40-03:00 (agora)
+```
+
+O cliente trocou de e-mail **hoje**. Reprocesse o snapshot de clientes de ontem:
+
+```sh
+# 15.d.2
+airflow dags clear ingestao_clientes --partition-key $DIA -y >/dev/null 2>&1
+sleep 10
+aguardar-dag ingestao_clientes >/dev/null
+sleep 20
+aguardar-dag relatorio_recusados
+psql -At -d ecommerce -c "SELECT COUNT(*) || ' pedidos, R\$ ' || SUM(valor_total) FROM recusados_d1 WHERE dia = '$DIA';"
+grep -c '\.novo@' ~/project/relatorios/recusados-$DIA.csv
+
+```
+
+Output esperado:
+```
+[aguardar-dag] DAG relatorio_recusados registrado.
+[aguardar-dag] Execucoes de relatorio_recusados:
+  asset_triggered__2026-11-30T00:55:49.172145+00:00_9ddxH5dS  success
+  asset_triggered__2026-11-30T00:59:56.504185+00:00_lvr4bTDn  success
+93 pedidos, R$ 106550.00
+1
+```
+
+Duas lições num bloco só:
+
+- **O relatório disparou sozinho.** A partição de clientes completou o trio com os eventos pendentes de pagamentos e de pedidos, publicados nas seções 15.a e 15.c. A nova execução já inclui o pedido tardio: 93 pedidos.
+- **O snapshot de ontem tem o e-mail de hoje** (a linha com `.novo@`). Reprocessar uma carga full não reconstrói o passado: a tabela de origem só guarda o estado atual. Se o histórico importa (para auditoria, por exemplo), o snapshot de cada dia precisa ser guardado na hora, ou a fonte precisa de CDC.
+
+### 15.e. Pausando o CDC
+
+E se o Kafka Connect parar? Pause o conector pela API REST e rode um micro-lote:
+
+```sh
+# 15.e.1
+curl -sS -X PUT http://fontes:8083/connectors/pedidos-cdc/pause
+sleep 10
+curl -sS http://fontes:8083/connectors/pedidos-cdc/status | jq -c '{conector: .connector.state, tasks: [.tasks[].state]}'
+for lote in 1 2; do
+    airflow dags trigger cdc_pedidos >/dev/null 2>&1
+    sleep 10
+    aguardar-dag cdc_pedidos >/dev/null
+    RUN_ID=$(airflow dags list-runs cdc_pedidos -o json | jq -r 'sort_by(.run_after) | .[-1].run_id')
+    grep -h 'pedidos_cdc\]' $AIRFLOW_HOME/logs/dag_id=cdc_pedidos/run_id=$RUN_ID/task_id=ler_topico/attempt=1.log | jq -r '.event'
+    sleep 60
+done
+
+```
+
+Output esperado:
+```
+{"conector":"PAUSED","tasks":["PAUSED"]}
+[pedidos_cdc] 2 eventos novos; bronze com 15523 eventos; marca d'agua (hora do evento) 2026-11-30T01:03:23.667000 UTC
+[pedidos_cdc] 0 eventos novos; bronze com 15523 eventos; marca d'agua (hora do evento) 2026-11-30T01:03:23.667000 UTC
+```
+
+O primeiro micro-lote ainda trouxe os eventos publicados antes da pausa. O segundo, um minuto depois, não trouxe nenhum, embora o gerador continue criando pedidos. A marca d'água parou, e o sensor do `pedidos_estado` de hoje à noite ficaria em `up_for_reschedule` até o CDC voltar. Retome o conector:
+
+```sh
+# 15.e.2
+curl -sS -X PUT http://fontes:8083/connectors/pedidos-cdc/resume
+sleep 10
+airflow dags trigger cdc_pedidos >/dev/null 2>&1
+sleep 10
+aguardar-dag cdc_pedidos >/dev/null
+RUN_ID=$(airflow dags list-runs cdc_pedidos -o json | jq -r 'sort_by(.run_after) | .[-1].run_id')
+grep -h 'pedidos_cdc\]' $AIRFLOW_HOME/logs/dag_id=cdc_pedidos/run_id=$RUN_ID/task_id=ler_topico/attempt=1.log | jq -r '.event'
+
+```
+
+Output esperado:
+```
+[pedidos_cdc] 11 eventos novos; bronze com 15534 eventos; marca d'agua (hora do evento) 2026-11-30T01:06:52.931000 UTC
+```
+
+Os pedidos do período parado chegaram todos. O Debezium guarda no Kafka a posição em que parou no binlog e continua dali. É o mesmo princípio do Triggerer da seção 9.b: o estado da espera fica num lugar durável, e não na memória de um processo.
+
+Ao terminar, pause o micro-lote, que roda a cada 10 minutos:
+
+```sh
+# 15.e.3
+airflow dags pause cdc_pedidos >/dev/null
+
+```
+
+## 16. Full, delta ou CDC?
+
+| | Full | Delta (por `atualizado_em`) | CDC |
+|---|---|---|---|
+| O que lê | A tabela inteira | Linhas com `atualizado_em` na janela | Cada alteração, pelo log do banco |
+| Custo na origem | Alto em tabelas grandes | Uma consulta com filtro (precisa de índice na coluna) | Quase nenhum: lê o log |
+| Deleções | Somem do snapshot seguinte | **Não vê** | Vê (`op=d`) |
+| Estados intermediários | Não vê | Não vê | Vê todos |
+| Histórico ("como estava no dia X") | Só se o snapshot do dia X foi guardado | Só a versão mais recente | Reconstrói qualquer dia |
+| Bom para | Tabelas pequenas, cadastros | Tabelas grandes com coluna de alteração confiável | Tabelas que mudam muito e cujo histórico importa |
+
+**O dia fechado é uma decisão.** Arquivo que chega, janela de extração que termina, marca d'água que passa da meia-noite: cada fonte tem o seu critério, e a tolerância a atrasos troca completude por pontualidade.
+
+**Particione por dia de negócio, no fuso do negócio.** As datas ficam em UTC; o dia D-1 é o de São Paulo. A chave de partição (`AAAA-MM-DD`) é a mesma nas três fontes e no relatório, e é por ela que o Airflow casa as entregas e que você reprocessa (`airflow dags clear --partition-key`).
+
+**Dado atrasado é rotina.** Margem no delta, tolerância no CDC e reprocessamento idempotente (upsert, sobrescrita da partição, `DELETE` + `INSERT`) tornam o atraso um reprocessamento, e não um incidente.
+
+---
+
 # Apêndices
 
 ## A. Referência rápida de comandos
@@ -1752,10 +2987,24 @@ ola_airflow.py      | 0:00:00.001546 | 1       | 2        | ola_airflow
 | `airflow pools set/list` | Pools |
 | `airflow assets list` | Assets |
 | `airflow config get-value <seção> <chave>` | Valor efetivo de uma configuração |
+| `airflow dags clear <dag> --partition-key <AAAA-MM-DD> -y` | Reprocessa a execução de uma partição (Parte 6) |
+
+### Fontes (Parte 6)
+
+| Comando | Descrição |
+|---|---|
+| `configurar-fontes [ip-privado]` | Aponta o nome `fontes` para a instância de fontes e testa as portas 3306, 9092, 8083 e 8090 |
+| `gerador status` | Resumo por dia das fontes (pedidos, pagamentos, recusados legítimos, cadastros novos) |
+| `gerador cenario --listar` / `gerador cenario <nome> [--dia AAAA-MM-DD]` | Cenários de dados atrasados (padrão: ontem) |
+| `mysql -h fontes -u airflow -pairflow` | Cliente MySQL (bancos `crm`, `pagamentos` e `loja`) |
+| `kcat -b fontes:9092 -L` / `kcat -b fontes:9092 -t <tópico> -C` | Lista os tópicos do Kafka / lê um tópico |
+| `curl http://fontes:8083/connectors/<conector>/status` | Estado de um conector do Kafka Connect (`/pause` e `/resume` com `PUT`) |
 
 ## B. Encerrando o ambiente
 
 Ao fim de cada aula, pare a instância: no Console AWS (`us-east-1`), **EC2** > **Instances**, selecione a sua instância **`lab-airflow-orchestration-<data e hora>`** e clique em **Instance state** > **Stop instance**. Quando o laboratório tiver terminado de vez, use **Instance state** > **Terminate instance**.
+
+Na Parte 6, faça o mesmo com a instância **`lab-airflow-fontes-<data e hora>`**.
 
 ## C. Troubleshooting
 
@@ -1774,6 +3023,10 @@ curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/m
 | Task parada em `deferred` | O triggerer está `UP`? (seção 9.b) |
 | `The conn_id ... isn't defined` | Crie as Connections da seção 4.b |
 | A UI do Airflow não abre | `svc-status` e `tail -50 /var/log/lab/api-server.log` |
+| `configurar-fontes` mostra ✗ numa porta | A instância de fontes está ligada há mais de 3 minutos? O IP é o **privado** (não o público)? A regra do Security Group para o próprio grupo existe? (o `launch-lab-fontes.sh` a cria) |
+| `Unknown host fontes` ou `Name or service not known` | Rode `configurar-fontes <ip-privado>` de novo |
+| Sensor `esperar_marca_dagua` sempre em `up_for_reschedule` | O `cdc_pedidos` está despausado? O conector está `RUNNING` (`curl http://fontes:8083/connectors/pedidos-cdc/status`)? |
+| O `relatorio_recusados` não dispara | As três fontes publicaram a mesma partição? Veja os eventos de cada Asset em **Assets** na UI |
 
 Para reiniciar todos os serviços (o banco e os seus arquivos são preservados):
 
@@ -1802,8 +3055,17 @@ docker run -d --name airflow-lab -p 8080:8080 -p 8081:8081 -p 9090:9090 -p 8082:
 
 Acesse a IDE em `http://localhost:8080`, o Airflow em `http://localhost:8081` e o Spark Master em `http://localhost:9090`.
 
+Para a Parte 6, suba também as fontes (cerca de 1,5 GB a mais), no mesmo diretório do `compose.yaml`:
+
+```sh
+docker compose --profile parte6 up -d
+
+```
+
+O container `fontes` fica na mesma rede do `airflow-lab`, que já o encontra pelo nome. Na seção 12.b, rode `configurar-fontes` **sem argumento**: ele só testa as portas.
+
 ---
 
 ## Parabéns!
 
-Você construiu um pipeline de dados orquestrado de ponta a ponta: agendado por intervalos de dados, testado antes de rodar, reprocessável sem duplicar dados, resiliente a falhas e encadeado a um segundo pipeline pela atualização dos dados. No laboratório [airflow-cluster-administration](https://github.com/labzinho/airflow-cluster-administration), o foco passa a ser o outro lado: operar o Airflow em cluster, com CeleryExecutor, vários schedulers e workers, e o que acontece quando cada componente cai.
+Você construiu um pipeline de dados orquestrado de ponta a ponta: agendado por intervalos de dados, testado antes de rodar, reprocessável sem duplicar dados, resiliente a falhas e encadeado a um segundo pipeline pela atualização dos dados. Se fez a Parte 6, também ligou o Airflow a fontes vivas, com carga full, delta e CDC, e fechou um relatório diário que só roda quando as três entregam o mesmo dia. No laboratório [airflow-cluster-administration](https://github.com/labzinho/airflow-cluster-administration), o foco passa a ser o outro lado: operar o Airflow em cluster, com CeleryExecutor, vários schedulers e workers, e o que acontece quando cada componente cai.

@@ -16,6 +16,9 @@ Para atualizar uma imagem depois de editar a cena: **Exportar imagem → SVG**, 
 | `05-data-interval` | 7.a — Data interval: `CronDataIntervalTimetable` × `CronTriggerTimetable` |
 | `06-ciclo-de-vida-task` | 8 — Estados de uma task instance |
 | `07-assets` | 10 — Assets, Dynamic Task Mapping e branching |
+| `08-arquitetura-fontes` | Parte 6 — As duas instâncias e as três formas de captura (full, delta e CDC) |
+| `09-cdc-pedidos` | 13.d — CDC dos pedidos: binlog, Debezium, Kafka, bronze e o estado no fechamento do dia |
+| `10-particoes-d1` | 14.a — Assets particionados: o relatório espera as três fontes do mesmo dia |
 
 ## Acessibilidade
 

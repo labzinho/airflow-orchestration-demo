@@ -1733,7 +1733,7 @@ ola_airflow.py      | 0:00:00.001546 | 1       | 2        | ola_airflow
 
 # Parte 6 — Avançado: três fontes, três formas de captura
 
-> **Parte opcional.** Leva cerca de 90 minutos e usa uma **segunda instância EC2**, com os sistemas de origem da empresa. As Partes 1 a 5 não dependem dela.
+> **Parte opcional.** Leva cerca de 90 minutos e usa uma **segunda instância EC2**, com os sistemas de origem da empresa. As Partes 1 a 5 não dependem dela. Ela usa duas Connections e o Pool da seção 4; se você está numa instância nova, o passo 13.a.1 os recria.
 
 Até aqui, os dados chegavam prontos: um arquivo por mês, numa pasta. Na prática, cada sistema da empresa entrega os seus dados de um jeito e num horário. Nesta parte, um relatório depende de três fontes, cada uma capturada de uma forma diferente:
 
@@ -1865,10 +1865,15 @@ A variável `DIA` guarda o D-1 (ontem, no horário de São Paulo); as seções s
 
 ### 13.a. Connections e a tabela do relatório
 
-As fontes entram no Airflow como **Connections**, como na seção 4.b. Os jobs Spark recebem host, porta, usuário e senha por elas:
+As fontes entram no Airflow como **Connections**, como na seção 4.b. Os jobs Spark recebem host, porta, usuário e senha por elas.
+
+Os DAGs desta parte também usam o que foi criado na seção 4: a Connection `spark_default` (o cluster Spark), a `postgres_ecommerce` (onde o relatório é publicado) e o Pool `spark`. As três primeiras linhas os recriam caso você esteja numa instância nova; se eles já existem, nada muda. Sem o Pool, as tasks ficariam em `scheduled` para sempre, sem erro nenhum:
 
 ```sh
 # 13.a.1
+airflow connections add spark_default --conn-type spark --conn-host spark://localhost --conn-port 7077 >/dev/null 2>&1
+airflow connections add postgres_ecommerce --conn-uri postgresql://barbosa@localhost:5432/ecommerce >/dev/null 2>&1
+airflow pools set spark 1 "Jobs submetidos ao cluster Spark do laboratorio" >/dev/null
 airflow connections add mysql_fontes --conn-uri mysql://airflow:airflow@fontes:3306 2>&1 | grep Successfully
 airflow connections add kafka_fontes --conn-type generic --conn-host fontes --conn-port 9092 2>&1 | grep Successfully
 psql -d ecommerce -c "
@@ -3019,7 +3024,7 @@ curl -sS https://raw.githubusercontent.com/labzinho/airflow-orchestration-demo/m
 |---|---|
 | O DAG não aparece na lista | `airflow dags list-import-errors` mostra erros de Python no arquivo; o DAG Processor leva até ~10 s para ver um arquivo novo |
 | O DAG aparece, mas nada roda | O DAG está pausado? (`airflow dags unpause <dag>`); o scheduler está `UP` em `svc-status`? |
-| Task parada em `scheduled` | Falta slot no Pool (`airflow pools list`) ou o DAG atingiu `max_active_runs` |
+| Task parada em `scheduled` | Falta slot no Pool ou o Pool não existe (`airflow pools list`), ou o DAG atingiu `max_active_runs` |
 | Task parada em `deferred` | O triggerer está `UP`? (seção 9.b) |
 | `The conn_id ... isn't defined` | Crie as Connections da seção 4.b |
 | A UI do Airflow não abre | `svc-status` e `tail -50 /var/log/lab/api-server.log` |

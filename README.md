@@ -535,14 +535,14 @@ O estado de cada task instance de uma execução:
 ```sh
 # 3.e.1
 RUN_ID=$(airflow dags list-runs ola_airflow -o json | jq -r '.[0].run_id')
-airflow tasks states-for-dag-run ola_airflow "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"'
+airflow tasks states-for-dag-run ola_airflow "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"' | sort
 
 ```
 
 Output esperado:
 ```
-dizer_ola: success
 cumprimentar: success
+dizer_ola: success
 ```
 
 Os logs das tasks ficam em `$AIRFLOW_HOME/logs`, um arquivo por tentativa (`attempt=1.log`), organizados por DAG, execução e task:
@@ -1286,16 +1286,16 @@ O DAG run terminou como `failed`. Por task:
 ```sh
 # 8.b.2
 RUN_ID=$(airflow dags list-runs instavel -o json | jq -r '.[0].run_id')
-airflow tasks states-for-dag-run instavel "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"'
+airflow tasks states-for-dag-run instavel "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"' | sort
 
 ```
 
 Output esperado:
 ```
-validar_arquivo: failed
-vigia: failed
 consultar_api: success
 limpar: success
+validar_arquivo: failed
+vigia: failed
 ```
 
 Na UI, abra o `instavel` e clique na execução (a barra vermelha). A UI está na Grade desde a seção 7.c: tecle `g` para a visão **Gráfico**, onde as tasks `validar_arquivo` e `vigia` aparecem em vermelho:
@@ -1412,32 +1412,35 @@ airflow dags unpause pedidos_landing >/dev/null
 airflow dags trigger pedidos_landing >/dev/null
 sleep 20
 RUN_ID=$(airflow dags list-runs pedidos_landing -o json | jq -r '.[0].run_id')
-airflow tasks states-for-dag-run pedidos_landing "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"'
+airflow tasks states-for-dag-run pedidos_landing "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"' | sort
 
 ```
 
 Output esperado:
 ```
-processar: sem estado
 esperar_arquivo: deferred
+processar: sem estado
 ```
 
 ### 9.b. O estado `deferred`
 
 Um sensor comum (*poke*) ocupa um slot do executor o tempo todo, acordando a cada `poke_interval` só para verificar a condição. Com dezenas de sensores esperando horas, o executor fica cheio de tasks que não fazem nada. Com `deferrable=True`, a task **se suspende** (estado `deferred`) e entrega a espera ao **Triggerer**, que vigia milhares de condições num único processo assíncrono. Quando a condição é satisfeita, a task volta para a fila e continua.
 
-O Triggerer registra quantas esperas está acompanhando:
+O Triggerer registra no log, uma vez por minuto, quantas esperas está acompanhando. O bloco espera um minuto para pegar um registro feito depois que o sensor se suspendeu:
 
 ```sh
 # 9.b.1
+sleep 65
 grep 'triggers currently running' /var/log/lab/triggerer.log | tail -1
 
 ```
 
 Output esperado:
 ```
-2026-11-27T12:28:13.015502Z [info     ] 0 triggers currently running   [airflow.jobs.triggerer_job_runner] loc=triggerer_job_runner.py:1179
+2026-11-29T23:59:15.580220Z [info     ] 1 triggers currently running   [airflow.jobs.triggerer_job_runner] loc=triggerer_job_runner.py:1179
 ```
+
+A espera é a do `esperar_arquivo`: o sensor não ocupa nenhum slot de execução, só uma entrada na lista do Triggerer.
 
 E se o Triggerer estiver fora do ar? Pare o serviço e coloque o arquivo de julho de 2024 na *landing*:
 
@@ -1446,15 +1449,15 @@ E se o Triggerer estiver fora do ar? Pare o serviço e coloque o arquivo de julh
 svc-stop triggerer
 cp /opt/lab-dados/pedidos/pedidos-2024-07.csv.gz ~/project/datalake/landing/
 sleep 30
-airflow tasks states-for-dag-run pedidos_landing "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"'
+airflow tasks states-for-dag-run pedidos_landing "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"' | sort
 
 ```
 
 Output esperado:
 ```
 [triggerer] Parado (PID 521).
-processar: sem estado
 esperar_arquivo: deferred
+processar: sem estado
 ```
 
 O arquivo chegou, mas ninguém está vigiando: a task continua `deferred`. Religue o Triggerer:
@@ -1463,7 +1466,7 @@ O arquivo chegou, mas ninguém está vigiando: a task continua `deferred`. Relig
 # 9.b.3
 svc-start triggerer
 aguardar-dag pedidos_landing
-airflow tasks states-for-dag-run pedidos_landing "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"'
+airflow tasks states-for-dag-run pedidos_landing "$RUN_ID" -o json | jq -r '.[] | "\(.task_id): \(if (.state // "") == "" then "sem estado" else .state end)"' | sort
 jq -r 'select(.logger == "task.stdout") | .event' $AIRFLOW_HOME/logs/dag_id=pedidos_landing/run_id=$RUN_ID/task_id=processar/attempt=1.log
 
 ```
